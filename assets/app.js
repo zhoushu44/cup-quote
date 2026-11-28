@@ -5686,6 +5686,15 @@
           api('POST', '/api/quote', { id: VIEW.rec.id, erp: VIEW.rec.erp });
           renderBanner();
         }
+        /* 纸库存：按这张单的成本快照自动扣纸（失败不打扰下单结果） */
+        try {
+          var snap = costSnapshot();
+          api('POST', '/api/stock/deduct', { no: q.no, erpCode: r.code, qty: q.qty, cost: snap && snap.s }).then(function (sr) {
+            if (sr && sr.ok && !sr.skipped && sr.deducted && sr.deducted.length) {
+              toast('纸库存已扣：' + sr.deducted.map(function (d) { return d.name + ' ' + d.sheets + '张'; }).join('、'));
+            }
+          });
+        } catch (e) { /* 扣纸失败不影响下单 */ }
       }).catch(function () { btn.disabled = false; btn.textContent = '确认下单'; });
     };
   }

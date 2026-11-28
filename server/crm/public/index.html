@@ -17,6 +17,7 @@
     <button data-page="all">全部客户</button>
     <button data-page="log">跟进记录</button>
     <button data-page="screen">跟进统计</button>
+    <button data-page="paperstock">纸库存</button>
     <button data-page="settings">设置</button>
   </div>
   <div class="bar-right" id="barRight" style="display:none">
@@ -162,6 +163,28 @@
       <h3>跟进明细 <span class="dim">点一行打开客户</span></h3>
       <table id="tblSc"><thead><tr><th>时间</th><th>客户</th><th>业务员</th><th>跟进人</th><th>结果</th><th>备注</th></tr></thead><tbody></tbody></table>
       <div class="pager"><span id="scCount"></span></div>
+    </div>
+  </section>
+
+  <!-- 纸库存 -->
+  <section class="page" id="page-paperstock">
+    <div class="card">
+      <h3>纸库存 <span class="dim">开料纸按张记 · 报价单点「下单ERP」成功后自动扣纸 · 数字可直接改</span></h3>
+      <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+        <button class="btn pri" id="btnStockSync">同步 ERP 最近 7 天订单</button>
+        <button class="btn" id="btnStockReorder">复制补货清单</button>
+        <button class="btn" id="btnStockMov">出入库流水</button>
+      </div>
+      <div id="stockSyncTip" class="dim" style="margin-bottom:8px"></div>
+      <table id="tblStock"><thead><tr>
+        <th>纸张</th><th>克重</th><th>开料</th><th>库存（张）</th><th>状态</th><th></th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card" id="stockMovCard" style="display:none">
+      <h3>出入库流水 <span class="dim">最近 100 条 · sync=同步ERP补扣 / order=下单扣纸 / adjust=手工改 / in=入库</span></h3>
+      <table id="tblStockMov"><thead><tr>
+        <th>时间</th><th>纸张</th><th>变动</th><th>类型</th><th>单据</th>
+      </tr></thead><tbody></tbody></table>
     </div>
   </section>
 

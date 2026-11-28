@@ -36,6 +36,116 @@ try {
   console.error('客户跟进模块没有启动（报价功能不受影响）：', e.message);
 }
 
+/* ---------- 纸库存模块：接口 /api/stock/*，数据在 DATA/stock/ ----------
+ * 开料纸按张记；下单ERP成功后自动扣纸；同步 ERP 最近 7 天订单补扣（按单号去重）。 */
+const STOCK_API = '/api/stock/';
+const stockMod = require('./stock');
+function num(v) { const n = parseFloat(v); return isFinite(n) ? n : 0; }
+let stockApi = null;
+try {
+  const specs = require(path.join(ROOT, 'assets', 'data.js')) && null;
+} catch (e) { /* data.js 是浏览器脚本，不能 require，杯型表从下面 SPECS 来 */ }
+/* 杯型尺寸表：从 index.html 引的 data.js 里抽不出来（浏览器脚本），这里内置常用字段，
+   同步估算时只用「盎司 + 上口/下口/高」，与 assets/data.js 的 specs 保持同步（脚本校验会比对） */
+const STOCK_SPECS = loadSpecsForStock();
+function loadSpecsForStock() {
+  try {
+    const src = fs.readFileSync(path.join(ROOT, 'assets', 'data.js'), 'utf8');
+    /* data.js 是 (function(){ window.PC_DATA = {...} })() 形态的浏览器脚本：
+       用 Function 构造器在沙箱里执行，取出 PC_DATA.specs */
+    const window = {};
+    new Function('window', src)(window);
+    return ((window.PC_DATA || {}).specs || []).map(s => ({
+      id: s.id, oz: s.oz, top: s.top, bottom: s.bottom, height: s.height, defW: s.defW, name: s.name
+    }));
+  } catch (e) {
+    console.error('纸库存：杯型表读不到（同步估算功能受限）：', e.message);
+    return [];
+  }
+}
+try {
+  const s = stockMod.mount({
+    data: DATA,
+    specs: STOCK_SPECS,
+    matName: function (base) { return base; },
+    startN: 8,
+    erpSync: {
+      /* ERP 最近 N 天的销售订单（走 erp.js 的会话；erp.js 没配账号时抛错由接口转成 502） */
+      recentOrders: async function (days) {
+        const since = new Date(Date.now() - days * 86400000);
+        const d = since.getFullYear() + '-' + String(since.getMonth() + 1).padStart(2, '0') + '-' + String(since.getDate()).padStart(2, '0');
+        const list = [];
+        /* ERP 不认 createTime 排序，按 id 倒序（新单在前）翻页，翻过 7 天就停 */
+        for (let page = 1; page <= 40; page++) {
+          const j = await erp.api(DATA, '/order/saleorder/list?pageNum=' + page + '&pageSize=100&orderByColumn=id&isAsc=desc');
+          const rows = j.rows || [];
+          rows.forEach(x => { if (String(x.createTime || '') >= d) list.push(x); });
+          const oldest = rows.length ? String(rows[rows.length - 1].createTime || '') : '';
+          if (rows.length < 100 || oldest < d) break;
+        }
+        return { list: list };
+      }
+    },
+    findQuote: function (no) {
+      /* 按报价单号找存档（含成本快照） */
+      try {
+        for (const f of fs.readdirSync(QDIR)) {
+          if (!f.endsWith('.json')) continue;
+          const rec = JSON.parse(fs.readFileSync(path.join(QDIR, f), 'utf8'));
+          if (rec.no === no) return { no: rec.no, cost: (rec.data || {}).cost || null, inputs: (rec.data || {}).inputs || {} };
+        }
+      } catch (e) { /* 目录读不了就当没有 */ }
+      return null;
+    },
+    defaultPaperFor: function (specId, hollow, gsm) {
+      /* 找不到报价单时的估算纸：先查开料表 specSheets，没有就按 杯型分组 → 材质族 → 同克重 找（与前端 defaultPaperId 同规则） */
+      try {
+        const src = fs.readFileSync(path.join(ROOT, 'assets', 'data.js'), 'utf8');
+        const window = {};
+        new Function('window', src)(window);
+        const D = window.PC_DATA || {};
+        const ids = (D.specSheets || {})[specId] || [];
+        let sheets = ids.map(x => typeof x === 'string' ? { id: x } : x).filter(x => x.id);
+        if (!sheets.length) {
+          /* 开料表没配：按分组定材质族，取该族该克重第一张纸 */
+          const sp = (D.specs || []).filter(s => s.id === specId)[0] || {};
+          const g = String(sp.group || '');
+          let base = 'cupstock';
+          if (g.indexOf('金箔') >= 0) base = 'gold';
+          else if (g.indexOf('银箔') >= 0) base = 'silver';
+          else if (g.indexOf('瓦楞') >= 0) base = 'corr';
+          const want = num(gsm) || num(sp.defW) || 268;
+          const pick = b => (D.paperStock || []).filter(p => (p.base || 'cupstock') === b && num(p.gsm) === want)[0] ||
+            (D.paperStock || []).filter(p => (p.base || 'cupstock') === b)[0];
+          const hit = pick(base) || pick('cupstock');
+          if (hit) sheets = [{ id: hit.id }];
+        }
+        return sheets.map((x, i) => {
+          const p = (D.paperStock || []).filter(pp => pp.id === x.id)[0] || {};
+          return { base: p.base || 'cupstock', gsm: p.gsm || gsm, len: p.len || 850, wid: p.wid || 530, pack: num(x.pack) || 0 };
+        });
+      } catch (e) { return []; }
+    },
+    autoPackFor: function (sp, paper) {
+      /* 与前端 autoPack 同公式（specId 对应的杯型尺寸 + 纸张长宽） */
+      const L = paper.len || 787, W = paper.wid || 1092;
+      const tw = Math.PI * sp.top, bw = Math.PI * sp.bottom;
+      if (!(tw > 0) || !(bw > 0)) return 0;
+      const avg = (tw + bw) / 2;
+      const rowH = Math.hypot(sp.height, (sp.top - sp.bottom) / 2) + 14;
+      function one(A, B) {
+        const cols = A >= tw ? 1 + Math.floor((A - tw) / avg) : 0;
+        return cols * Math.floor(B / rowH);
+      }
+      return Math.max(one(L, W), one(W, L));
+    }
+  });
+  stockApi = s.handleApi;
+  console.log('纸库存：已启动（数据在 ' + path.join(DATA, 'stock') + '）');
+} catch (e) {
+  console.error('纸库存模块没有启动（报价功能不受影响）：', e.message);
+}
+
 fs.mkdirSync(QDIR, { recursive: true });
 
 /* ---------- 存储 ---------- */
@@ -443,6 +553,22 @@ const server = http.createServer(function (req, res) {
   if (url.pathname.indexOf(CRM_API) === 0) {
     if (!crmApi) return json(res, 503, { ok: false, error: '客户跟进模块没有启动' });
     crmApi(req, res, url);
+    return;
+  }
+  /* 纸库存：接口 /api/stock/*（页面在跟进系统里，见 server/crm/public） */
+  if (url.pathname.indexOf(STOCK_API) === 0) {
+    if (!stockApi) return json(res, 503, { ok: false, error: '纸库存模块没有启动' });
+    (async function () {
+      let body = null;
+      if (req.method === 'POST') {
+        try { body = JSON.parse(await readBody(req)); } catch (e) { body = null; }
+      }
+      try {
+        await stockApi(req, res, url, body, '');
+      } catch (e) {
+        if (!res.headersSent) json(res, 500, { ok: false, error: '纸库存接口出错：' + e.message });
+      }
+    })();
     return;
   }
   if (url.pathname === CRM_WEB || url.pathname.indexOf(CRM_WEB + '/') === 0) {

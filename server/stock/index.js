@@ -1,0 +1,306 @@
+/* ============================================================
+ * 纸库存系统（并入报价系统）
+ *   DATA/stock/inventory.json  库存：[{ key, base, gsm, len, wid, name, qty, updated }]
+ *   DATA/stock/movements.json  流水：[{ id, ts, key, delta, kind, ref, by, note }]
+ *   DATA/stock/done.json       已扣过的 ERP/报价单号集合（防重复扣纸）
+ *
+ * key = base|gsm|len x wid   —— 与报价系统 paperStock 行的三元组一致
+ *
+ * 接口（由 server/server.js 挂到 /api/stock/*）：
+ *   GET  /api/stock/list              库存列表（含低库存标记）
+ *   POST /api/stock/set               直接改某行库存（记手工调整流水）
+ *   POST /api/stock/add               入库（+N 张）
+ *   GET  /api/stock/movements?limit=  最近流水
+ *   POST /api/stock/deduct            按一张报价单的 cost.s 扣纸（下单ERP成功后调）
+ *   POST /api/stock/sync-erp          同步 ERP 最近 N 天订单补扣（按单号去重）
+ *   GET  /api/stock/reorder-text      生成给纸厂的补货清单文本
+ * ============================================================ */
+const fs = require('fs');
+const path = require('path');
+
+const API = '/api/stock';
+const DAYS7 = 7 * 86400000;
+
+function num(v) { const n = parseFloat(v); return isFinite(n) ? n : 0; }
+function readJson(f, dflt) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return dflt; } }
+function writeJson(f, obj) {
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = f + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(obj));
+  fs.renameSync(tmp, f);
+}
+
+function mount(opts) {
+  const dir = path.join(opts.data, 'stock');
+  const invF = path.join(dir, 'inventory.json');
+  const movF = path.join(dir, 'movements.json');
+  const doneF = path.join(dir, 'done.json');
+
+  const loadInv = () => readJson(invF, []);
+  const loadMov = () => readJson(movF, []);
+  const loadDone = () => readJson(doneF, {});
+  const saveInv = v => writeJson(invF, v);
+  const saveMov = v => writeJson(movF, v);
+  const saveDone = v => writeJson(doneF, v);
+
+  const keyOf = (base, gsm, len, wid) => [base || 'cupstock', num(gsm), num(len), num(wid)].join('|');
+  const nameOf = (base, gsm, len, wid) => {
+    const nm = opts.matName ? opts.matName(base) : base;
+    return nm + ' ' + num(len) + '×' + num(wid) + ' ' + num(gsm) + 'g';
+  };
+
+  function addMovement(list, m) {
+    list.unshift(m);
+    if (list.length > 4000) list.length = 4000;
+  }
+
+  /* ---------- 库存行：没有就建（数量 0） ---------- */
+  function ensureRow(inv, base, gsm, len, wid) {
+    const key = keyOf(base, gsm, len, wid);
+    let r = inv.filter(x => x.key === key)[0];
+    if (!r) {
+      r = { key: key, base: base || 'cupstock', gsm: num(gsm), len: num(len), wid: num(wid),
+            name: nameOf(base, gsm, len, wid), qty: 0, updated: Date.now() };
+      inv.push(r);
+    }
+    return r;
+  }
+
+  /* ---------- 核心：按扣减清单入库/出库（共用） ----------
+     items = [{ base, gsm, len, wid, sheets }]，sheets 为正数
+     kind: 'order' 下单扣纸 / 'sync' 同步补扣 / 'adjust' 手工调整 / 'in' 入库 */
+  function applyDelta(inv, movs, items, kind, ref, by) {
+    const touched = [];
+    items.forEach(it => {
+      const r = ensureRow(inv, it.base, it.gsm, it.len, it.wid);
+      const delta = -Math.round(num(it.sheets));        // 库存减少
+      r.qty = num(r.qty) + delta;
+      r.updated = Date.now();
+      addMovement(movs, { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        ts: Date.now(), key: r.key, delta: delta, kind: kind, ref: ref || '', by: by || '',
+        note: it.note || (it.base ? nameOf(it.base, it.gsm, it.len, it.wid) : '') });
+      touched.push(r);
+    });
+    saveInv(inv); saveMov(movs);
+    return touched;
+  }
+
+  /* ============================================================
+   * 扣纸计算：与前端 cupPaperCalc 同一套公式（服务端复算）
+   * cost = 报价单存的 cost.s 快照 { cupPaper, paperStock, paper(参数) }
+   * 返回 [{ base, gsm, len, wid, sheets }]
+   * ============================================================ */
+  function calcSheets(cost, qty) {
+    if (!cost || !cost.cupPaper) return { items: [], unknown: [] };
+    qty = Math.round(num(qty));
+    if (qty <= 0) return { items: [], unknown: [] };
+    const stock = cost.paperStock || [];
+    const cfg = cost.paper || {};
+    const startN = num(cfg.lossStart) || 0;
+    const byId = {};
+    stock.forEach(p => { if (p && p.id) byId[p.id] = p; });
+    const items = [];       // key -> 累计张数
+    const unknown = [];     // 匹配不到纸库行的 paperId
+
+    const push = (base, gsm, len, wid, sheets) => {
+      const key = keyOf(base, gsm, len, wid);
+      const hit = items.filter(x => x.key === key)[0];
+      if (hit) hit.sheets += sheets;
+      else items.push({ key: key, base: base, gsm: num(gsm), len: num(len), wid: num(wid), sheets: sheets });
+    };
+
+    Object.keys(cost.cupPaper).forEach(specId => {
+      const cc = cost.cupPaper[specId];
+      if (!cc || !cc.layers || specId.indexOf('tea') === 0) return;   // 茶叶杯不计纸（成品套装）
+      (cc.layers || []).forEach((L, li) => {
+        if (!L || !L.paperId) return;
+        const p = byId[L.paperId];
+        if (!p) { unknown.push(L.paperId); return; }
+        const loss = Math.min(90, Math.max(0, num(L.loss) || num(cfg.lossDefault) || 8)) / 100;
+        const pack = num(L.pack) > 0 ? Math.round(num(L.pack)) : autoPack(specId, p, cost.specDims && cost.specDims[specId]);
+        if (!(pack > 0)) { console.error('DBG 拼版算不出 rp=', JSON.stringify(rp), 'sp.id=', sp.id); return; }                       // 拼版算不出（纸放不下扇片），跳过并记入未知
+        const eff = pack * (1 - loss);
+        let sheets = Math.ceil(qty / eff);
+        if (li === 0) sheets += startN;                // 调机损耗只算在内层（每单固定浪费几张）
+        push(p.base || 'cupstock', p.gsm, p.len, p.wid, sheets);
+      });
+    });
+    return { items: items, unknown: unknown };
+    /* 服务端自动拼版：与前端 autoPack 同公式（杯身扇片在整张纸上的排数） */
+    function autoPack(specId, p, dims) {
+      const sp = specOf(specId, dims);
+      if (!sp) return 0;
+      const L = num(p.len) || 787, W = num(p.wid) || 1092;
+      const tw = Math.PI * num(sp.top), bw = Math.PI * num(sp.bottom);
+      if (!(tw > 0) || !(bw > 0)) return 0;
+      const avg = (tw + bw) / 2;
+      const rowH = (Math.hypot(num(sp.height), (num(sp.top) - num(sp.bottom)) / 2) + num(cfg.fanRowExtra)) || 14;
+      const rh = rowH;
+      function one(A, B) {
+        const cols = A >= tw ? 1 + Math.floor((A - tw) / avg) : 0;
+        return cols * Math.floor(B / rh);
+      }
+      return Math.max(one(L, W), one(W, L));
+    }
+  }
+
+  /* 杯型尺寸：specId 形如 ad-9-268 / hk-eu8 / mt-14；dims 是该杯型改过的尺寸 */
+  let SPECS = opts.specs || [];
+  function specOf(specId, dims) {
+    const s = SPECS.filter(x => x.id === specId)[0];
+    if (!s) return null;
+    const d = dims || {};
+    return { top: num(d.top) || num(s.top), bottom: num(d.bottom) || num(s.bottom), height: num(d.height) || num(s.height) };
+  }
+
+  /* ---------- HTTP ---------- */
+  async function handleApi(req, res, url, body, who) {
+    const p = url.pathname.slice(API.length) || '/';
+    const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
+
+    if (req.method === 'GET' && (p === '/list' || p === '/')) {
+      const inv = loadInv().slice().sort((a, b) => a.base.localeCompare(b.base) || a.gsm - b.gsm || a.len - b.len);
+      return send(200, { ok: true, list: inv, matNames: opts.matNames || null });
+    }
+    if (req.method === 'GET' && p === '/movements') {
+      const limit = Math.min(500, Math.max(1, num(url.searchParams.get('limit')) || 100));
+      return send(200, { ok: true, list: loadMov().slice(0, limit) });
+    }
+    /* 给纸厂的补货清单文本 */
+    if (req.method === 'GET' && p === '/reorder-text') {
+      const inv = loadInv();
+      const low = inv.filter(r => num(r.qty) <= 0);
+      if (!low.length) return send(200, { ok: true, text: '库存都够，暂不需要补货。', count: 0 });
+      const lines = ['【补货清单】' + new Date().toLocaleString('zh-CN', { hour12: false })];
+      low.forEach(r => {
+        const area = r.len / 1000 * r.wid / 1000;                 // 一张纸 m²
+        const grams = area * r.gsm * Math.abs(Math.round(num(r.qty)));  // 缺口总克数
+        const tons = (grams / 1000000).toFixed(3);
+        lines.push(r.name + '　缺 ' + Math.abs(Math.round(num(r.qty))) + ' 张（约 ' + tons + ' 吨）');
+      });
+      lines.push('请尽快安排送货，谢谢！');
+      return send(200, { ok: true, text: lines.join('\n'), count: low.length });
+    }
+
+    if (req.method !== 'POST') return send(404, { ok: false, error: 'not found' });
+    body = body || {};
+
+    /* 直接改库存（手工调整） */
+    if (p === '/set') {
+      const inv = loadInv(), movs = loadMov();
+      const r = ensureRow(inv, body.base, body.gsm, body.len, body.wid);
+      const to = Math.round(num(body.qty));
+      const delta = to - Math.round(num(r.qty));
+      r.qty = to; r.updated = Date.now();
+      if (delta !== 0) addMovement(movs, { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        ts: Date.now(), key: r.key, delta: delta, kind: 'adjust', ref: '', by: who || '', note: '手工改库存' });
+      saveInv(inv); saveMov(movs);
+      return send(200, { ok: true, row: r });
+    }
+
+    /* 入库 */
+    if (p === '/add') {
+      const inv = loadInv(), movs = loadMov();
+      const sheets = Math.round(num(body.sheets));
+      if (!(sheets > 0)) return send(400, { ok: false, error: '张数要大于 0' });
+      const touched = applyDelta(inv, movs, [Object.assign({}, body, { sheets: -sheets })], 'in', body.ref, who);
+      return send(200, { ok: true, row: touched[0] });
+    }
+
+    /* 下单ERP成功后扣纸：body = { no(报价单号), erpCode, qty, cost } */
+    if (p === '/deduct') {
+      const done = loadDone();
+      const dkey = body.no ? 'q:' + body.no : (body.erpCode ? 'e:' + body.erpCode : '');
+      if (dkey && done[dkey]) return send(200, { ok: true, skipped: true, msg: '这张单已经扣过纸' });
+      const calc = calcSheets(body.cost, body.qty);
+      if (!calc.items.length) return send(200, { ok: true, skipped: true, msg: '算不出用纸（茶叶杯或纸配置缺失）', unknown: calc.unknown });
+      const inv = loadInv(), movs = loadMov();
+      const ref = '下单 ' + (body.no || '') + (body.erpCode ? ' → ERP ' + body.erpCode : '');
+      const touched = applyDelta(inv, movs, calc.items, 'order', ref, who);
+      if (dkey) { done[dkey] = Date.now(); saveDone(done); }
+      return send(200, { ok: true, deducted: calc.items.map(x => ({ name: nameOf(x.base, x.gsm, x.len, x.wid), sheets: x.sheets })), unknown: calc.unknown, rows: touched });
+    }
+
+    /* 同步 ERP 最近 N 天订单（默认 7 天），按单号去重补扣 */
+    if (p === '/sync-erp') {
+      if (!opts.erpSync) return send(400, { ok: false, error: 'ERP 同步模块不可用' });
+      const days = Math.min(30, Math.max(1, num(body.days) || 7));
+      let r;
+      try { r = await opts.erpSync.recentOrders(days); }
+      catch (e) { return send(502, { ok: false, error: 'ERP 连不上：' + (e.message || e) }); }
+      const orders = (r && r.list) || [];
+      const done = loadDone();
+      const inv = loadInv(), movs = loadMov();
+      const results = []; let deductedCount = 0, skipCount = 0, unmatched = [];
+      for (const o of orders) {
+        if (num(o.voidFlag) === 1) continue;                    // 作废单不扣
+        const dkey = 'e:' + o.code;
+        if (done[dkey]) { skipCount++; results.push({ code: o.code, skip: '已扣过' }); continue; }
+        /* 找对应报价单：ERP 备注「报价单 PC…」或同号报价单 */
+        const qno = (o.remark && /PC\d{8}-\d+/.test(o.remark) ? (o.remark.match(/PC\d{8}-\d+/) || [])[0] : null);
+        const rec = qno ? opts.findQuote && opts.findQuote(qno) : null;
+        let calc = { items: [], unknown: [] };
+        if (rec && rec.cost) calc = calcSheets(rec.cost, o.orderQty || o.qty);
+        if (!calc.items.length) {
+          /* 报价单没有/没有成本快照 → 按订单名猜杯型，用默认配置估 */
+          calc = calcByGuess(o);
+        }
+        if (!calc.items.length) { unmatched.push({ code: o.code, reason: '识别不出杯型/纸种' }); results.push({ code: o.code, skip: '识别不出' }); continue; }
+        applyDelta(inv, movs, calc.items, 'sync', '同步 ' + o.code + ' ' + (o.customer || ''), who);
+        done[dkey] = Date.now();
+        deductedCount++;
+        results.push({ code: o.code, deduct: calc.items.map(x => nameOf(x.base, x.gsm, x.len, x.wid) + '×' + x.sheets) });
+      }
+      saveInv(inv); saveMov(movs); saveDone(done);
+      return send(200, { ok: true, total: orders.length, deducted: deductedCount, skipped: skipCount, unmatched: unmatched, results: results.slice(0, 50) });
+    }
+
+    return send(404, { ok: false, error: 'not found' });
+  }
+
+  /* 按 ERP 订单猜杯型估纸（无对应报价单时的兜底）
+   * ERP 的 product 字段很干净：9盎司 / 22中空 / 欧8中空 / 9.5外贴 / 欧8单层 */
+  function calcByGuess(o) {
+    const p = String(o.product || '').trim();
+    if (!p) return { items: [], unknown: [] };
+    const eu = /欧\s*8/.test(p);
+    const hollow = /中空|双|瓦楞/.test(p);
+    const waitie = /外贴/.test(p);
+    const ozM = /(\d+(?:\.\d+)?)/.exec(p.replace(/欧\s*8/, '8'));
+    const oz = num(ozM && ozM[1]);
+    const gsmM = /(\d{3})\s*g/i.exec(String(o.name || '') + p);
+    const gsm = num(gsmM && gsmM[1]) || 268;
+    if (!(oz > 0)) return { items: [], unknown: [] };
+    /* 找同盎司的杯型：欧8 优先匹配 eu- 前缀（欧8单层/欧8中空），外贴匹配 wai */
+    let sp = null;
+    const all = SPECS.slice();
+    if (waitie) sp = all.filter(s => Math.abs(num(s.oz) - oz) < 0.01 && /外贴/.test(s.name || ''))[0];
+    if (!sp && eu) sp = all.filter(s => Math.abs(num(s.oz) - 8) < 0.01 && /^eu-/.test(s.id || ''))[0] ||
+      all.filter(s => Math.abs(num(s.oz) - 8) < 0.01 && /欧\s*8/.test(s.name || ''))[0];
+    if (!sp) sp = all.filter(s => Math.abs(num(s.oz) - oz) < 0.01 && (!gsmM || num(s.defW) === gsm))[0] ||
+      all.filter(s => Math.abs(num(s.oz) - oz) < 0.01)[0];
+    if (!sp) { console.error('DBG 找不到杯型 oz=', oz, 'waitie=', waitie, 'eu=', eu); return { items: [], unknown: [] }; }
+    /* 该杯型的默认纸（与前端首次打开时的默认配置一致） */
+    const rows = (opts.defaultPaperFor ? opts.defaultPaperFor(sp.id, hollow, gsm) : []) || [];
+    if (!rows.length) { console.error('DBG 没有默认纸 sp=', JSON.stringify(sp)); return { items: [], unknown: [] }; }
+    const items = [];
+    const need = Math.round(num(o.orderQty || o.qty));
+    if (!(need > 0)) return { items: [], unknown: [] };
+    rows.forEach((rp, i) => {
+      const loss = 0.08;
+      const pack = rp.pack || (opts.autoPackFor && opts.autoPackFor(sp, rp));
+      if (!(pack > 0)) return;
+      let sheets = Math.ceil(need / (pack * (1 - loss)));
+      if (i === 0 && hollow) sheets *= 1;                    // 双层内层同样加调机损耗
+      if (i === 0) sheets += (opts.startN ? num(opts.startN) : 0);
+      const hit = items.filter(x => x.key === keyOf(rp.base, rp.gsm, rp.len, rp.wid))[0];
+      if (hit) hit.sheets += sheets;
+      else items.push({ key: keyOf(rp.base, rp.gsm, rp.len, rp.wid), base: rp.base, gsm: rp.gsm, len: rp.len, wid: rp.wid, sheets: sheets });
+    });
+    return { items: items, unknown: [] };
+  }
+
+  return { handleApi: handleApi, calcSheets: calcSheets, calcByGuess: calcByGuess, loadInv: loadInv, keyOf: keyOf, nameOf: nameOf, ensureRow: ensureRow };
+}
+
+module.exports = { mount: mount, API: API };

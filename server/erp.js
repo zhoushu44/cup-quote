@@ -221,5 +221,6 @@ module.exports = {
   status: status, maskCfg: maskCfg, writeCfg: writeCfg,
   login: login, findCustomers: findCustomers, ensureCustomer: ensureCustomer,
   products: products, packages: packages, createOrder: createOrder, uploadDesign: uploadDesign,
-  processTemplate: processTemplate, productPapers: productPapers, saleManList: saleManList
+  processTemplate: processTemplate, productPapers: productPapers, saleManList: saleManList,
+  api: api
 };
