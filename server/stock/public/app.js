@@ -108,50 +108,60 @@ function resolveBase(input) {
 }
 function openAdd() {
   $('#addModal').classList.add('on');
-  setTimeout(() => $('#inBase').focus(), 60);
-  /* 缺纸的行列出来供勾选 */
+  /* 缺纸的行 → 整张补货清单（张数按 1000 整数预填）；没有缺纸行则显示手动填一行 */
   const low = rows.filter(x => Math.round(x.qty) < 0);
-  const box = $('#reorderPick'), list = $('#pickList');
-  if (!low.length) { box.style.display = 'none'; return; }
-  box.style.display = '';
-  list.innerHTML = low.map(row => {
+  const listBox = $('#reorderList'), tb = $('#tblPick tbody');
+  const manualTip = $('#manualTip'), manualForm = $('#manualForm');
+  if (!low.length) {
+    listBox.style.display = 'none';
+    manualTip.style.display = ''; manualForm.style.display = '';
+    return;
+  }
+  manualTip.style.display = 'none'; manualForm.style.display = 'none';
+  listBox.style.display = '';
+  tb.innerHTML = low.map(row => {
     const lack = -Math.round(row.qty);
-    const q = Math.round(row.qty);
-    return '<label style="display:flex;align-items:center;gap:8px;padding:5px 0;font-size:13px">' +
-      '<input type="checkbox" data-pick="' + esc(row.key) + '" data-lack="' + lack + '">' +
-      '<span>' + esc(matName(row.base) + ' ' + row.len + '×' + row.wid + ' ' + row.gsm + 'g') +
-      '<span class="dim">　现有 ' + q + '，缺口 ' + lack + ' 张</span></span></label>';
+    /* 张数向上取整到 1000 的整数倍（纸厂按件/令整批送货） */
+    const buy = Math.ceil(lack / 1000) * 1000;
+    return '<tr data-key="' + esc(row.key) + '">' +
+      '<td>' + esc(matName(row.base)) + '</td><td>' + row.gsm + 'g</td><td>' + row.len + '×' + row.wid + '</td>' +
+      '<td class="dim">' + Math.round(row.qty) + '</td>' +
+      '<td><input type="number" step="1000" min="0" value="' + buy + '" data-in="' + esc(row.key) + '" style="width:110px"></td></tr>';
   }).join('');
 }
-/* 勾选 → 填入表单（可多选时只填第一个，其余按缺口先记提示；逐行入库更清晰） */
-$('#pickList').addEventListener('change', () => {
-  const checked = $$('#pickList input[data-pick]:checked');
-  if (!checked.length) return;
-  const keys = checked.map(c => c.dataset.pick);
-  if (keys.length > 1) toast('一次填一行，确认入库后再勾下一行');
-  fillFromRow(keys[0]);
-  /* 只留当前勾选，方便逐行确认 */
-  checked.slice(1).forEach(c => { c.checked = false; });
-});
-function fillFromRow(key) {
-  const row = rows.filter(x => x.key === key)[0];
-  if (!row) return;
-  const lack = -Math.round(row.qty);
-  $('#inBase').value = matName(row.base);
-  $('#inGsm').value = row.gsm;
-  $('#inSize').value = row.len + '×' + row.wid;
-  $('#inSheets').value = lack;
-  $('#inRef').value = '按补货清单补齐';
-}
-$('#pickGo').addEventListener('click', () => {
-  const checked = $$('#pickList input[data-pick]:checked');
-  if (checked.length) fillFromRow(checked[0].dataset.pick);
-  else toast('先勾一行，或直接手动填');
-});
 $('#btnAdd').addEventListener('click', openAdd);
 $('#inCancel').addEventListener('click', () => $('#addModal').classList.remove('on'));
 $('#addModal').addEventListener('mousedown', e => { if (e.target.id === 'addModal') $('#addModal').classList.remove('on'); });
+
+/* 确认入库：清单模式 → 逐行入库（跳过 0/空行）；手动模式 → 单行 */
 $('#inOk').addEventListener('click', async () => {
+  const listMode = $('#reorderList').style.display !== 'none';
+  const ref = $('#inRef').value.trim() || (listMode ? '按补货清单入库' : '');
+  if (listMode) {
+    const inputs = $$('#tblPick input[data-in]');
+    const items = [];
+    inputs.forEach(inp => {
+      const n = Math.round(Number(inp.value)) || 0;
+      if (!(n > 0)) return;
+      const row = rows.filter(x => x.key === inp.dataset.in)[0];
+      if (row) items.push({ base: row.base, gsm: row.gsm, len: row.len, wid: row.wid, sheets: n });
+    });
+    if (!items.length) { toast('张数都填的 0，没有要入库的'); return; }
+    let doneN = 0, lastRow = null;
+    for (const it of items) {
+      const r = await api('POST', '/add', { base: it.base, gsm: it.gsm, len: it.len, wid: it.wid, sheets: it.sheets, ref: ref });
+      if (!r.ok) { toast(matName(it.base) + ' 入库失败：' + (r.error || '')); continue; }
+      doneN++; lastRow = r.row;
+    }
+    if (doneN) {
+      toast('已按清单入库 ' + doneN + ' 种纸' + (lastRow ? '，最后一种现有 ' + Math.round(lastRow.qty) + ' 张' : ''));
+      $('#addModal').classList.remove('on');
+      $('#inRef').value = '';
+      load();
+    }
+    return;
+  }
+  /* 手动单行 */
   const base = resolveBase($('#inBase').value);
   const gsm = Math.round(Number($('#inGsm').value)) || 0;
   const size = ($('#inSize').value || '').split(/[×x*]/).map(s => Math.round(Number(s.trim())) || 0);

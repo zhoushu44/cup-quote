@@ -37,15 +37,16 @@
 
 <!-- 入库弹窗 -->
 <div class="modal-mask" id="addModal">
-  <div class="modal">
-    <h3>纸张入库 <span class="dim">纸厂送货后登记 · 缺纸的行可直接勾选</span></h3>
-    <div id="reorderPick" style="display:none;margin-bottom:10px">
-      <div class="dim" style="margin-bottom:6px">从补货清单选（勾选后张数按缺口预填，可改小）：</div>
-      <div id="pickList"></div>
-      <button class="btn sm" id="pickGo" style="margin-top:8px">填入下方入库表单</button>
-      <div class="h" style="margin:10px 0 6px;color:#8a8578;font-size:12px">或者手动填：</div>
+  <div class="modal" style="width:min(640px,94vw)">
+    <h3>纸张入库 <span class="dim">缺纸的按补货清单一次入 · 张数按 1000 整数预填（可改）</span></h3>
+    <div id="reorderList" style="display:none;margin-bottom:10px">
+      <div class="dim" style="margin-bottom:6px">本次入库（张数 = 缺口向上取整到千位，可直接改）：</div>
+      <table id="tblPick"><thead><tr>
+        <th>纸张</th><th>克重</th><th>开料</th><th>现有</th><th>入库张数</th>
+      </tr></thead><tbody></tbody></table>
     </div>
-    <div class="form">
+    <div class="dim" id="manualTip" style="display:none;margin:10px 0 6px">没有缺纸行，手动填一行：</div>
+    <div class="form" id="manualForm">
       <label>材质<input id="inBase" placeholder="口杯纸 / 白卡纸…（输入代码也可）" list="baseList"></label>
       <datalist id="baseList"></datalist>
       <label>克重 g<input id="inGsm" type="number" step="1"></label>
