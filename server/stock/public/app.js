@@ -76,13 +76,32 @@ $('#tblStock').addEventListener('change', async e => {
   load();
 });
 
-$('#btnSync').addEventListener('click', async () => {
-  const tip = $('#syncTip');
-  tip.textContent = '正在同步 ERP 最近 7 天订单…';
-  const r = await api('POST', '/sync-erp', { days: 7 });
-  if (!r.ok) { tip.textContent = '同步失败：' + (r.error || ''); return; }
-  tip.textContent = '同步完成：ERP 共 ' + r.total + ' 单，新扣纸 ' + r.deducted + ' 单，已扣过跳过 ' + r.skipped + ' 单' +
+/* 同步：弹窗选日期（从所选日期到今天），按单号去重不会重复扣 */
+function dstr(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+$('#btnSync').addEventListener('click', () => {
+  const inp = $('#syncFrom');
+  if (!inp.value) inp.value = dstr(new Date(Date.now() - 7 * 86400000));   // 默认最近 7 天
+  $('#syncModalTip').textContent = '';
+  $('#syncModal').classList.add('on');
+});
+$$('#syncModal [data-days]').forEach(b => b.addEventListener('click', () => {
+  $('#syncFrom').value = dstr(new Date(Date.now() - Number(b.dataset.days) * 86400000));
+}));
+$('#syncCancel').addEventListener('click', () => $('#syncModal').classList.remove('on'));
+$('#syncModal').addEventListener('mousedown', e => { if (e.target.id === 'syncModal') $('#syncModal').classList.remove('on'); });
+$('#syncGo').addEventListener('click', async () => {
+  const from = $('#syncFrom').value;
+  if (!from) { $('#syncModalTip').textContent = '先选开始日期'; return; }
+  const days = Math.max(1, Math.ceil((Date.now() - new Date(from + 'T00:00:00').getTime()) / 86400000));
+  $('#syncModalTip').textContent = '正在同步 ' + from + ' 到今天的订单…';
+  $('#syncGo').disabled = true;
+  const r = await api('POST', '/sync-erp', { days: days });
+  $('#syncGo').disabled = false;
+  if (!r.ok) { $('#syncModalTip').textContent = '同步失败：' + (r.error || ''); return; }
+  const msg = '同步完成：ERP 共 ' + r.total + ' 单，新扣纸 ' + r.deducted + ' 单，已扣过跳过 ' + r.skipped + ' 单' +
     (r.unmatched && r.unmatched.length ? '，识别不出 ' + r.unmatched.length + ' 单' : '');
+  $('#syncModalTip').textContent = msg;
+  $('#syncTip').textContent = dstr(new Date()) + ' 同步（自 ' + from + '）：新扣 ' + r.deducted + ' 单，跳过已扣 ' + r.skipped + ' 单';
   load();
 });
 

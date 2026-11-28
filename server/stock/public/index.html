@@ -12,7 +12,7 @@
   <a class="back-link" href="/" title="回到纸杯报价">‹ 返回报价</a>
   <div class="bar-right">
     <span class="dim" id="sumInfo"></span>
-    <button class="btn pri" id="btnSync">同步 ERP 最近 7 天订单</button>
+    <button class="btn pri" id="btnSync">同步 ERP 订单…</button>
     <button class="btn" id="btnReorder">复制补货清单</button>
     <button class="btn" id="btnMov">出入库流水</button>
     <button class="btn" id="btnAdd">入库</button>
@@ -34,6 +34,28 @@
     </tr></thead><tbody></tbody></table>
   </div>
 </section>
+
+<!-- 同步日期选择弹窗 -->
+<div class="modal-mask" id="syncModal">
+  <div class="modal" style="width:min(420px,92vw)">
+    <h3>同步 ERP 订单 <span class="dim">从所选日期到今天，按单号去重，不会重复扣</span></h3>
+    <div class="form">
+      <label>开始日期<input id="syncFrom" type="date"></label>
+    </div>
+    <div style="margin-top:8px">
+      <span class="dim">快捷：</span>
+      <button class="btn sm" data-days="1">最近 1 天</button>
+      <button class="btn sm" data-days="7">最近 7 天</button>
+      <button class="btn sm" data-days="30">最近 30 天</button>
+      <button class="btn sm" data-days="90">最近 90 天</button>
+    </div>
+    <div class="dim" id="syncModalTip" style="margin-top:8px"></div>
+    <div class="erp-foot">
+      <button class="btn" id="syncCancel">取消</button>
+      <button class="btn pri" id="syncGo">开始同步</button>
+    </div>
+  </div>
+</div>
 
 <!-- 入库弹窗 -->
 <div class="modal-mask" id="addModal">
