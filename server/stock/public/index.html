@@ -38,9 +38,15 @@
 <!-- 入库弹窗 -->
 <div class="modal-mask" id="addModal">
   <div class="modal">
-    <h3>纸张入库 <span class="dim">纸厂送货后登记</span></h3>
+    <h3>纸张入库 <span class="dim">纸厂送货后登记 · 缺纸的行可直接勾选</span></h3>
+    <div id="reorderPick" style="display:none;margin-bottom:10px">
+      <div class="dim" style="margin-bottom:6px">从补货清单选（勾选后张数按缺口预填，可改小）：</div>
+      <div id="pickList"></div>
+      <button class="btn sm" id="pickGo" style="margin-top:8px">填入下方入库表单</button>
+      <div class="h" style="margin:10px 0 6px;color:#8a8578;font-size:12px">或者手动填：</div>
+    </div>
     <div class="form">
-      <label>材质代码<input id="inBase" placeholder="cupstock / white / gold…（已有行会自动带出）" list="baseList"></label>
+      <label>材质<input id="inBase" placeholder="口杯纸 / 白卡纸…（输入代码也可）" list="baseList"></label>
       <datalist id="baseList"></datalist>
       <label>克重 g<input id="inGsm" type="number" step="1"></label>
       <label>开料 长×宽 mm<input id="inSize" placeholder="850×530"></label>

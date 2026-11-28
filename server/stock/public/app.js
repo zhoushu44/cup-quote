@@ -96,11 +96,63 @@ $('#btnMov').addEventListener('click', async () => {
 });
 
 /* 入库 */
-$('#btnAdd').addEventListener('click', () => { $('#addModal').classList.add('on'); setTimeout(() => $('#inBase').focus(), 60); });
+/* 材质代码 ↔ 中文名双向解析（表单里填中文名也认） */
+function resolveBase(input) {
+  const v = String(input || '').trim();
+  if (!v) return '';
+  if (SRV_MATS.filter(x => x.base === v)[0]) return v;
+  const byName = SRV_MATS.filter(x => x.name === v)[0];
+  if (byName) return byName.base;
+  const byLocal = Object.keys(MAT_NAMES).filter(b => MAT_NAMES[b] === v || b === v)[0];
+  return byLocal || v;                                 // 认不出就当自定义代码
+}
+function openAdd() {
+  $('#addModal').classList.add('on');
+  setTimeout(() => $('#inBase').focus(), 60);
+  /* 缺纸的行列出来供勾选 */
+  const low = rows.filter(x => Math.round(x.qty) < 0);
+  const box = $('#reorderPick'), list = $('#pickList');
+  if (!low.length) { box.style.display = 'none'; return; }
+  box.style.display = '';
+  list.innerHTML = low.map(row => {
+    const lack = -Math.round(row.qty);
+    const q = Math.round(row.qty);
+    return '<label style="display:flex;align-items:center;gap:8px;padding:5px 0;font-size:13px">' +
+      '<input type="checkbox" data-pick="' + esc(row.key) + '" data-lack="' + lack + '">' +
+      '<span>' + esc(matName(row.base) + ' ' + row.len + '×' + row.wid + ' ' + row.gsm + 'g') +
+      '<span class="dim">　现有 ' + q + '，缺口 ' + lack + ' 张</span></span></label>';
+  }).join('');
+}
+/* 勾选 → 填入表单（可多选时只填第一个，其余按缺口先记提示；逐行入库更清晰） */
+$('#pickList').addEventListener('change', () => {
+  const checked = $$('#pickList input[data-pick]:checked');
+  if (!checked.length) return;
+  const keys = checked.map(c => c.dataset.pick);
+  if (keys.length > 1) toast('一次填一行，确认入库后再勾下一行');
+  fillFromRow(keys[0]);
+  /* 只留当前勾选，方便逐行确认 */
+  checked.slice(1).forEach(c => { c.checked = false; });
+});
+function fillFromRow(key) {
+  const row = rows.filter(x => x.key === key)[0];
+  if (!row) return;
+  const lack = -Math.round(row.qty);
+  $('#inBase').value = matName(row.base);
+  $('#inGsm').value = row.gsm;
+  $('#inSize').value = row.len + '×' + row.wid;
+  $('#inSheets').value = lack;
+  $('#inRef').value = '按补货清单补齐';
+}
+$('#pickGo').addEventListener('click', () => {
+  const checked = $$('#pickList input[data-pick]:checked');
+  if (checked.length) fillFromRow(checked[0].dataset.pick);
+  else toast('先勾一行，或直接手动填');
+});
+$('#btnAdd').addEventListener('click', openAdd);
 $('#inCancel').addEventListener('click', () => $('#addModal').classList.remove('on'));
 $('#addModal').addEventListener('mousedown', e => { if (e.target.id === 'addModal') $('#addModal').classList.remove('on'); });
 $('#inOk').addEventListener('click', async () => {
-  const base = $('#inBase').value.trim() || 'cupstock';
+  const base = resolveBase($('#inBase').value);
   const gsm = Math.round(Number($('#inGsm').value)) || 0;
   const size = ($('#inSize').value || '').split(/[×x*]/).map(s => Math.round(Number(s.trim())) || 0);
   const sheets = Math.round(Number($('#inSheets').value)) || 0;
@@ -109,7 +161,6 @@ $('#inOk').addEventListener('click', async () => {
   if (!r.ok) { toast(r.error || '入库失败'); return; }
   toast('已入库 ' + sheets + ' 张 → 现有 ' + Math.round(r.row.qty) + ' 张');
   $('#addModal').classList.remove('on');
-  ['', '', '', ''].forEach((_, i) => ['', '', '', ''][i] = '');
   $('#inGsm').value = ''; $('#inSize').value = ''; $('#inSheets').value = ''; $('#inRef').value = '';
   load();
 });
