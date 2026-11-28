@@ -13,6 +13,20 @@ function toast(m) {
   const t = $('#toast'); t.textContent = m; t.classList.add('on');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2600);
 }
+async function copyText(t, okMsg) {
+    window.focus();
+    try { await navigator.clipboard.writeText(t); toast(okMsg); return; } catch (e) { /* 未聚焦/无权限 → 降级 */ }
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      var done = document.execCommand('copy');
+      ta.remove();
+      if (done) { toast(okMsg); return; }
+    } catch (e) { /* 继续降级 */ }
+    window.prompt('复制失败，请手动复制：', t);
+}
+
 async function api(method, url, body) {
   const r = await fetch('/api/stock' + url, method === 'POST'
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }
@@ -75,8 +89,7 @@ $('#btnSync').addEventListener('click', async () => {
 $('#btnReorder').addEventListener('click', async () => {
   const r = await api('GET', '/reorder-text');
   if (!r.ok) { toast(r.error || '生成失败'); return; }
-  try { await navigator.clipboard.writeText(r.text); toast(r.count ? '补货清单已复制（' + r.count + ' 种纸缺货）' : r.text); }
-  catch (e) { window.prompt('复制失败，手动复制：', r.text); }
+  copyText(r.text, r.count ? '补货清单已复制（' + r.count + ' 种纸缺货）' : r.text);
 });
 
 $('#btnMov').addEventListener('click', async () => {
