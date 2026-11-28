@@ -177,17 +177,19 @@ function mount(opts) {
       const limit = Math.min(500, Math.max(1, num(url.searchParams.get('limit')) || 100));
       return send(200, { ok: true, list: loadMov().slice(0, limit) });
     }
-    /* 给纸厂的补货清单文本 */
+    /* 给纸厂的补货清单文本：张数向上取整到 1000 的整数倍（多送点没事），吨数按取整后的算 */
     if (req.method === 'GET' && p === '/reorder-text') {
       const inv = loadInv();
       const low = inv.filter(r => num(r.qty) <= 0);
       if (!low.length) return send(200, { ok: true, text: '库存都够，暂不需要补货。', count: 0 });
       const lines = ['【补货清单】' + new Date().toLocaleString('zh-CN', { hour12: false })];
       low.forEach(r => {
+        const lack = Math.abs(Math.round(num(r.qty)));
+        const buy = Math.ceil(lack / 1000) * 1000;               // 整千补（多送点没事）
         const area = r.len / 1000 * r.wid / 1000;                 // 一张纸 m²
-        const grams = area * r.gsm * Math.abs(Math.round(num(r.qty)));  // 缺口总克数
+        const grams = area * r.gsm * buy;                         // 取整后的总克数
         const tons = (grams / 1000000).toFixed(3);
-        lines.push(r.name + '　缺 ' + Math.abs(Math.round(num(r.qty))) + ' 张（约 ' + tons + ' 吨）');
+        lines.push(r.name + '　补 ' + buy + ' 张（约 ' + tons + ' 吨）');
       });
       lines.push('请尽快安排送货，谢谢！');
       return send(200, { ok: true, text: lines.join('\n'), count: low.length });
