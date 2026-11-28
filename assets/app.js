@@ -897,6 +897,15 @@
     if (x && x.name) return x.name;
     return { cupstock: '口杯纸', white: '白卡纸', gold: '金箔纸', silver: '银箔纸', foil: '铝箔纸', corr: '瓦楞纸' }[base] || base;
   }
+  /* 材质名单同步到服务器（纸库存页面显示中文名用）；失败不打扰操作 */
+  function syncMatsToServer() {
+    try {
+      var seen = {}, list = [];
+      stockRows().forEach(function (p) { var b = p.base || 'cupstock'; if (!seen[b]) { seen[b] = 1; list.push({ base: b, name: matLabel(b) }); } });
+      (state.matsExtra || []).forEach(function (x) { if (x.base && !seen[x.base]) { seen[x.base] = 1; list.push({ base: x.base, name: x.name || x.base }); } });
+      if (typeof api === 'function' && API_ON) api('POST', '/api/stock/materials', { list: list });
+    } catch (e) { /* 同步失败不影响本机 */ }
+  }
   /* 这个材质现在还在不在（被删掉后，旧报价单里对它的手动选择要作废） */
   function matExists(base) {
     return stockRows().some(function (p) { return (p.base || '') === base; }) ||
@@ -3267,7 +3276,7 @@
         if (!x) return;
         if (!v) { inp.value = x.name; return; }
         x.name = v.slice(0, 12);
-        save(); renderMaterialTable(); renderPaperTable(); sync();
+        save(); renderMaterialTable(); renderPaperTable(); sync(); syncMatsToServer();
       };
     });
     $$('#matPriceTable button[data-mat-del]').forEach(function (b) {
@@ -3305,7 +3314,7 @@
           if (!s) return;
           Object.keys(s).forEach(function (li) { if (s[li] && s[li].base === base) delete s[li]; });
         });
-        save(); renderMaterialTable(); renderPaperTable(); sync();
+        save(); renderMaterialTable(); renderPaperTable(); sync(); syncMatsToServer();
         toast('已删除材质「' + matLabel(base) + '」');
       };
     });

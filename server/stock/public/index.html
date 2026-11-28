@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>纸库存 · 开料纸按张记</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="bar">
+  <div class="logo">纸库存</div>
+  <a class="back-link" href="/" title="回到纸杯报价">‹ 返回报价</a>
+  <div class="bar-right">
+    <span class="dim" id="sumInfo"></span>
+    <button class="btn pri" id="btnSync">同步 ERP 最近 7 天订单</button>
+    <button class="btn" id="btnReorder">复制补货清单</button>
+    <button class="btn" id="btnMov">出入库流水</button>
+    <button class="btn" id="btnAdd">入库</button>
+  </div>
+</div>
+
+<section class="page on" id="page-stock">
+  <div class="card">
+    <h3>开料纸库存 <span class="dim">按张记 · 报价单点「下单ERP」成功后自动扣纸 · 数字可直接改，改了记一条流水</span></h3>
+    <div class="dim" id="syncTip" style="margin-bottom:8px"></div>
+    <table id="tblStock"><thead><tr>
+      <th>纸张</th><th>材质</th><th>克重</th><th>开料</th><th>库存（张）</th><th>状态</th><th></th>
+    </tr></thead><tbody></tbody></table>
+  </div>
+  <div class="card" id="movCard" style="display:none">
+    <h3>出入库流水 <span class="dim">最近 100 条 · order=下单扣纸 / sync=同步补扣 / adjust=手工改 / in=入库</span></h3>
+    <table id="tblMov"><thead><tr>
+      <th>时间</th><th>纸张</th><th>变动</th><th>类型</th><th>单据</th>
+    </tr></thead><tbody></tbody></table>
+  </div>
+</section>
+
+<!-- 入库弹窗 -->
+<div class="modal-mask" id="addModal">
+  <div class="modal">
+    <h3>纸张入库 <span class="dim">纸厂送货后登记</span></h3>
+    <div class="form">
+      <label>材质代码<input id="inBase" placeholder="cupstock / white / gold…（已有行会自动带出）" list="baseList"></label>
+      <datalist id="baseList"></datalist>
+      <label>克重 g<input id="inGsm" type="number" step="1"></label>
+      <label>开料 长×宽 mm<input id="inSize" placeholder="850×530"></label>
+      <label>入库张数<input id="inSheets" type="number" step="1"></label>
+      <label>备注 / 单据号<input id="inRef" placeholder="如：纸厂送货 03-15"></label>
+    </div>
+    <div class="erp-foot">
+      <button class="btn" id="inCancel">取消</button>
+      <button class="btn pri" id="inOk">确认入库</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

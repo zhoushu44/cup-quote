@@ -1,0 +1,117 @@
+/* ============================================================
+ * 纸库存 · 独立页面（/stock/）
+ * 数据走 /api/stock/*；无登录（与报价系统同：内网使用）
+ * ============================================================ */
+'use strict';
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+let rows = [];
+
+function toast(m) {
+  const t = $('#toast'); t.textContent = m; t.classList.add('on');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2600);
+}
+async function api(method, url, body) {
+  const r = await fetch('/api/stock' + url, method === 'POST'
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }
+    : { cache: 'no-store' });
+  return r.json().catch(() => ({}));
+}
+const fmtDt = ts => ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }).slice(5, 16) : '';
+
+const MAT_NAMES = { cupstock: '口杯纸', white: '白卡纸', gold: '金箔纸', silver: '银箔纸', foil: '铝箔纸', corr: '瓦楞纸', kraft: '牛皮纸' };
+let SRV_MATS = [];                                        // 服务器名单（报价系统同步过来的，优先用）
+const matName = b => {
+  const hit = SRV_MATS.filter(x => x.base === b)[0];
+  return (hit && hit.name) || MAT_NAMES[b] || b;
+};
+
+async function load() {
+  const r = await api('GET', '/list');
+  if (!r.ok) { $('#syncTip').textContent = '纸库存模块没有启动：' + (r.error || ''); return; }
+  SRV_MATS = r.matNames || [];
+  rows = r.list || [];
+  const total = rows.reduce((s, x) => s + Math.round(x.qty), 0);
+  const low = rows.filter(x => Math.round(x.qty) <= 0).length;
+  $('#sumInfo').textContent = '共 ' + rows.length + ' 种纸' + (low ? '，' + low + ' 种缺货' : '');
+  const tb = $('#tblStock tbody');
+  tb.innerHTML = rows.map(row => {
+    const q = Math.round(row.qty);
+    const st = q < 0 ? '<span style="color:#d92d20;font-weight:700">缺 ' + (-q) + ' 张</span>'
+      : q === 0 ? '<span class="dim">空</span>'
+      : '<span style="color:#067647">有货</span>';
+    return '<tr data-key="' + esc(row.key) + '">' +
+      '<td>' + esc(matName(row.base) + ' ' + row.len + '×' + row.wid + ' ' + row.gsm + 'g') + '</td>' +
+      '<td>' + esc(matName(row.base)) + '</td><td>' + row.gsm + 'g</td><td>' + row.len + '×' + row.wid + '</td>' +
+      '<td><input type="number" step="1" value="' + q + '" data-set="' + esc(row.key) + '" style="width:100px" title="直接改成实际数量"></td>' +
+      '<td>' + st + '</td><td></td></tr>';
+  }).join('') || '<tr><td colspan="7" class="dim">还没有库存记录。点「同步 ERP」扣掉最近订单的用纸，或点「入库」登记现有库存。</td></tr>';
+  $('#baseList').innerHTML = rows.map(x => '<option value="' + esc(x.base) + '">').join('');
+}
+
+$('#tblStock').addEventListener('change', async e => {
+  const inp = e.target.closest('input[data-set]');
+  if (!inp) return;
+  const row = rows.filter(x => x.key === inp.dataset.set)[0];
+  if (!row) return;
+  const r = await api('POST', '/set', { base: row.base, gsm: row.gsm, len: row.len, wid: row.wid, qty: inp.value });
+  if (!r.ok) { toast(r.error || '没改成'); return; }
+  toast(matName(row.base) + ' ' + row.len + '×' + row.wid + ' ' + row.gsm + 'g → ' + Math.round(r.row.qty) + ' 张');
+  load();
+});
+
+$('#btnSync').addEventListener('click', async () => {
+  const tip = $('#syncTip');
+  tip.textContent = '正在同步 ERP 最近 7 天订单…';
+  const r = await api('POST', '/sync-erp', { days: 7 });
+  if (!r.ok) { tip.textContent = '同步失败：' + (r.error || ''); return; }
+  tip.textContent = '同步完成：ERP 共 ' + r.total + ' 单，新扣纸 ' + r.deducted + ' 单，已扣过跳过 ' + r.skipped + ' 单' +
+    (r.unmatched && r.unmatched.length ? '，识别不出 ' + r.unmatched.length + ' 单' : '');
+  load();
+});
+
+$('#btnReorder').addEventListener('click', async () => {
+  const r = await api('GET', '/reorder-text');
+  if (!r.ok) { toast(r.error || '生成失败'); return; }
+  try { await navigator.clipboard.writeText(r.text); toast(r.count ? '补货清单已复制（' + r.count + ' 种纸缺货）' : r.text); }
+  catch (e) { window.prompt('复制失败，手动复制：', r.text); }
+});
+
+$('#btnMov').addEventListener('click', async () => {
+  const card = $('#movCard');
+  if (card.style.display !== 'none') { card.style.display = 'none'; return; }
+  const r = await api('GET', '/movements?limit=100');
+  if (!r.ok) { toast(r.error || '取不到流水'); return; }
+  const kinds = { order: '下单扣纸', sync: '同步补扣', adjust: '手工调整', in: '入库' };
+  $('#tblMov tbody').innerHTML = (r.list || []).map(m => {
+    const row = rows.filter(x => x.key === m.key)[0];
+    const nm = row ? matName(row.base) + ' ' + row.len + '×' + row.wid + ' ' + row.gsm + 'g' : (m.note || m.key);
+    return '<tr><td>' + fmtDt(m.ts) + '</td><td>' + esc(nm) + '</td><td style="color:' +
+      (m.delta < 0 ? '#d92d20' : '#067647') + '">' + (m.delta > 0 ? '+' : '') + m.delta + '</td><td>' + (kinds[m.kind] || esc(m.kind)) +
+      '</td><td class="dim">' + esc(m.ref || '') + '</td></tr>';
+  }).join('') || '<tr><td colspan="5" class="dim">还没有流水</td></tr>';
+  card.style.display = '';
+});
+
+/* 入库 */
+$('#btnAdd').addEventListener('click', () => { $('#addModal').classList.add('on'); setTimeout(() => $('#inBase').focus(), 60); });
+$('#inCancel').addEventListener('click', () => $('#addModal').classList.remove('on'));
+$('#addModal').addEventListener('mousedown', e => { if (e.target.id === 'addModal') $('#addModal').classList.remove('on'); });
+$('#inOk').addEventListener('click', async () => {
+  const base = $('#inBase').value.trim() || 'cupstock';
+  const gsm = Math.round(Number($('#inGsm').value)) || 0;
+  const size = ($('#inSize').value || '').split(/[×x*]/).map(s => Math.round(Number(s.trim())) || 0);
+  const sheets = Math.round(Number($('#inSheets').value)) || 0;
+  if (!(gsm > 0) || size.length !== 2 || !(size[0] > 0) || !(size[1] > 0) || !(sheets > 0)) { toast('克重 / 开料 / 张数都要填对'); return; }
+  const r = await api('POST', '/add', { base: base, gsm: gsm, len: size[0], wid: size[1], sheets: sheets, ref: $('#inRef').value.trim() });
+  if (!r.ok) { toast(r.error || '入库失败'); return; }
+  toast('已入库 ' + sheets + ' 张 → 现有 ' + Math.round(r.row.qty) + ' 张');
+  $('#addModal').classList.remove('on');
+  ['', '', '', ''].forEach((_, i) => ['', '', '', ''][i] = '');
+  $('#inGsm').value = ''; $('#inSize').value = ''; $('#inSheets').value = ''; $('#inRef').value = '';
+  load();
+});
+
+load();

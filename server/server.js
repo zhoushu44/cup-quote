@@ -39,6 +39,7 @@ try {
 /* ---------- 纸库存模块：接口 /api/stock/*，数据在 DATA/stock/ ----------
  * 开料纸按张记；下单ERP成功后自动扣纸；同步 ERP 最近 7 天订单补扣（按单号去重）。 */
 const STOCK_API = '/api/stock/';
+const STOCK_WEB = '/stock';
 const stockMod = require('./stock');
 function num(v) { const n = parseFloat(v); return isFinite(n) ? n : 0; }
 let stockApi = null;
@@ -576,6 +577,14 @@ const server = http.createServer(function (req, res) {
     const rel = new URL(url.pathname.slice(CRM_WEB.length) || '/', 'http://localhost');
     rel.search = url.search;
     serveStatic(req, res, rel, path.join(__dirname, 'crm', 'public'));
+    return;
+  }
+  /* 纸库存：独立页面 /stock/（从报价页顶栏进，不依赖跟进系统账号） */
+  if (url.pathname === STOCK_WEB || url.pathname.indexOf(STOCK_WEB + '/') === 0) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { send(res, 405, '不支持的方法'); return; }
+    const rel = new URL(url.pathname.slice(STOCK_WEB.length) || '/', 'http://localhost');
+    rel.search = url.search;
+    serveStatic(req, res, rel, path.join(__dirname, 'stock', 'public'));
     return;
   }
 

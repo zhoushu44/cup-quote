@@ -136,7 +136,6 @@ function go(name) {
   else if (LIST_PAGES.includes(name)) loadList(name, 1);
   else if (name === 'log') loadLog();
   else if (name === 'screen') loadScreen();
-  else if (name === 'paperstock') loadStock();
   else if (name === 'settings') loadSettings();
 }
 $('#tabs').addEventListener('click', e => {
@@ -580,74 +579,6 @@ async function startSync() {
 }
 $('#btnSync').addEventListener('click', startSync);
 $('#btnSync2').addEventListener('click', startSync);
-
-/* ==================== 纸库存 ==================== */
-/* 数据走报价系统的 /api/stock/*；这里只是展示与操作。业务员也能看（只读），主管能改。 */
-let stockRows = [];
-function fmtDt(ts) { return ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }).slice(5, 16) : ''; }
-async function stockApi(method, url, body) {
-  const r = await fetch('/api/stock' + url, method === 'POST'
-    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }
-    : { cache: 'no-store' });
-  return r.json().catch(() => ({}));
-}
-async function loadStock() {
-  const r = await stockApi('GET', '/list');
-  if (!r.ok) { $('#stockSyncTip').textContent = '纸库存模块没有启动：' + (r.error || ''); return; }
-  stockRows = r.list || [];
-  const tb = $('#tblStock tbody');
-  tb.innerHTML = stockRows.map(row => {
-    const q = Math.round(row.qty);
-    const st = q < 0 ? '<span style="color:#d92d20;font-weight:700">缺 ' + (-q) + ' 张</span>'
-      : q === 0 ? '<span class="dim">空</span>'
-      : '<span style="color:#067647">有货</span>';
-    const editable = isAdmin()
-      ? '<input type="number" step="1" value="' + q + '" data-set="' + row.key + '" style="width:90px" title="直接改成实际数量">'
-      : '<span>' + q + '</span>';
-    return '<tr data-key="' + row.key + '"><td>' + esc(row.name) + '</td><td>' + row.gsm + 'g</td><td>' +
-      row.len + '×' + row.wid + '</td><td>' + editable + '</td><td>' + st + '</td><td></td></tr>';
-  }).join('') || '<tr><td colspan="6" class="dim">还没有库存记录。同步一次 ERP，或等第一张下单后自动建立。</td></tr>';
-}
-$('#tblStock').addEventListener('change', async e => {
-  const inp = e.target.closest('input[data-set]');
-  if (!inp) return;
-  const key = inp.dataset.set;
-  const row = stockRows.filter(x => x.key === key)[0];
-  if (!row) return;
-  const r = await stockApi('POST', '/set', { base: row.base, gsm: row.gsm, len: row.len, wid: row.wid, qty: inp.value });
-  if (!r.ok) { toast(r.error || '没改成'); return; }
-  toast('库存已改为 ' + Math.round(r.row.qty) + ' 张');
-  loadStock();
-});
-$('#btnStockSync').addEventListener('click', async () => {
-  const tip = $('#stockSyncTip');
-  tip.textContent = '正在同步 ERP 最近 7 天订单…';
-  const r = await stockApi('POST', '/sync-erp', { days: 7 });
-  if (!r.ok) { tip.textContent = '同步失败：' + (r.error || ''); return; }
-  tip.textContent = '同步完成：ERP 共 ' + r.total + ' 单，新扣纸 ' + r.deducted + ' 单，已扣过跳过 ' + r.skipped + ' 单' +
-    (r.unmatched && r.unmatched.length ? '，识别不出 ' + r.unmatched.length + ' 单（' + r.unmatched.map(u => u.code).slice(0, 5).join('、') + '）' : '');
-  loadStock();
-});
-$('#btnStockReorder').addEventListener('click', async () => {
-  const r = await stockApi('GET', '/reorder-text');
-  if (!r.ok) { toast(r.error || '生成失败'); return; }
-  try { await navigator.clipboard.writeText(r.text); toast(r.count ? '补货清单已复制（' + r.count + ' 种纸缺货）' : r.text); }
-  catch (e) { window.prompt('复制失败，手动复制：', r.text); }
-});
-$('#btnStockMov').addEventListener('click', async () => {
-  const card = $('#stockMovCard');
-  if (card.style.display !== 'none') { card.style.display = 'none'; return; }
-  const r = await stockApi('GET', '/movements?limit=100');
-  if (!r.ok) { toast(r.error || '取不到流水'); return; }
-  const kinds = { order: '下单扣纸', sync: '同步补扣', adjust: '手工调整', in: '入库' };
-  $('#tblStockMov tbody').innerHTML = (r.list || []).map(m => {
-    const row = stockRows.filter(x => x.key === m.key)[0];
-    return '<tr><td>' + fmtDt(m.ts) + '</td><td>' + esc((row && row.name) || m.note || m.key) + '</td><td style="color:' +
-      (m.delta < 0 ? '#d92d20' : '#067647') + '">' + (m.delta > 0 ? '+' : '') + m.delta + '</td><td>' + (kinds[m.kind] || m.kind) +
-      '</td><td class="dim">' + esc(m.ref || '') + (m.by ? '（' + esc(m.by) + '）' : '') + '</td></tr>';
-  }).join('') || '<tr><td colspan="5" class="dim">还没有流水</td></tr>';
-  card.style.display = '';
-});
 
 /* ---------------- 启动 ---------------- */
 (async () => {

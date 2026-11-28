@@ -35,17 +35,21 @@ function mount(opts) {
   const invF = path.join(dir, 'inventory.json');
   const movF = path.join(dir, 'movements.json');
   const doneF = path.join(dir, 'done.json');
+  const matsF = path.join(dir, 'materials.json');
 
   const loadInv = () => readJson(invF, []);
   const loadMov = () => readJson(movF, []);
   const loadDone = () => readJson(doneF, {});
+  const loadMats = () => readJson(matsF, []);
   const saveInv = v => writeJson(invF, v);
   const saveMov = v => writeJson(movF, v);
   const saveDone = v => writeJson(doneF, v);
 
   const keyOf = (base, gsm, len, wid) => [base || 'cupstock', num(gsm), num(len), num(wid)].join('|');
   const nameOf = (base, gsm, len, wid) => {
-    const nm = opts.matName ? opts.matName(base) : base;
+    const mats = loadMats();
+    const hit = mats.filter(x => x.base === base)[0];
+    const nm = (hit && hit.name) || base;
     return nm + ' ' + num(len) + '×' + num(wid) + ' ' + num(gsm) + 'g';
   };
 
@@ -160,7 +164,14 @@ function mount(opts) {
 
     if (req.method === 'GET' && (p === '/list' || p === '/')) {
       const inv = loadInv().slice().sort((a, b) => a.base.localeCompare(b.base) || a.gsm - b.gsm || a.len - b.len);
-      return send(200, { ok: true, list: inv, matNames: opts.matNames || null });
+      return send(200, { ok: true, list: inv, matNames: loadMats() });
+    }
+    /* 材质名单（报价系统「＋添加材质 / 改名」时同步过来；纸库存页面显示中文名用） */
+    if (req.method === 'GET' && p === '/materials') return send(200, { ok: true, list: loadMats() });
+    if (req.method === 'POST' && p === '/materials') {
+      const list = Array.isArray(body && body.list) ? body.list.filter(x => x && x.base) : [];
+      writeJson(matsF, list);
+      return send(200, { ok: true, count: list.length });
     }
     if (req.method === 'GET' && p === '/movements') {
       const limit = Math.min(500, Math.max(1, num(url.searchParams.get('limit')) || 100));
