@@ -482,13 +482,30 @@ async function serveApi(req, res, url) {
   if (route === 'sales' && req.method === 'GET') {
     const month = url.searchParams.get('month') || '';
     const src = url.searchParams.get('src') || 'local';
+    /* 上月（环比用） */
+    const prevOf = m => {
+      if (!/^\d{4}-\d{2}$/.test(m)) return '';
+      const d = new Date(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 2, 1);
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    };
+    const detailOf = m => {
+      if (src === 'erp') { const c = readSalesCache(m); return c ? (c.all || []).filter(r => !r.void) : null; }
+      const rep = salesReport(m); return rep.details || [];
+    };
     if (src === 'erp') {
       const m = /^\d{4}-\d{2}$/.test(month) ? month : ymdMonth();      // ERP 源必须按月看，默认本月
       const cached = readSalesCache(m);
       if (!cached) return json(res, 200, { ok: false, month: m, error: m.replace('-', ' 年 ') + ' 月还没从 ERP 拉过，点「同步 ERP」' });
-      return json(res, 200, { ok: true, report: summarizeSales(m, (cached.all || []).filter(r => !r.void), { syncedAt: cached.syncedAt, months: salesErpMonths() }) });
+      const pm = prevOf(m), pc = pm ? readSalesCache(pm) : null;
+      return json(res, 200, {
+        ok: true,
+        report: summarizeSales(m, (cached.all || []).filter(r => !r.void), { syncedAt: cached.syncedAt, months: salesErpMonths() }),
+        prev: summarizeSales(pm, pc ? (pc.all || []).filter(r => !r.void) : [], { month: pm, empty: !pc })
+      });
     }
-    return json(res, 200, { ok: true, report: salesReport(month) });
+    const report = salesReport(month);
+    const pm = prevOf(month);
+    return json(res, 200, { ok: true, report: report, prev: pm ? salesReport(pm) : null, prevMonth: pm });
   }
 
   if (route === 'seq' && req.method === 'GET') {

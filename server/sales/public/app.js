@@ -15,6 +15,7 @@ const fw = x => {
 };
 const fmtTs = ts => ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }).slice(5, 16) : '';
 const ymNow = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
+const prevMonth = m => { const d = /^\d{4}-\d{2}$/.test(m || '') ? new Date(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 2, 1) : null; return d ? (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')) : ''; };
 const ymLast = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
 let cur = null, curMonth = ymNow(), curSrc = 'erp', details = [];
 
@@ -55,6 +56,10 @@ function markSeg() {
 async function load() {
   const mon = curSrc === 'erp' ? (curMonth || ymNow()) : curMonth;
   const q = curSrc === 'erp' ? ('src=erp&month=' + encodeURIComponent(mon)) : (mon ? 'month=' + encodeURIComponent(mon) : '');
+  /* 环比：上一月的数据（服务端一起返回） */
+  const pq = curSrc === 'erp' ? ('src=erp&month=' + encodeURIComponent(prevMonth(mon))) : (prevMonth(mon) ? 'month=' + encodeURIComponent(prevMonth(mon)) : '');
+  const pr = prevMonth(mon) ? await (await fetch('/api/sales' + (pq ? '?' + pq : ''), { cache: 'no-store' })).json().catch(() => ({})) : {};
+  const prev = (pr.ok && pr.report) || null;
   const r = await (await fetch('/api/sales' + (q ? '?' + q : ''), { cache: 'no-store' })).json();
   if (!r.ok) {
     cur = null; details = [];
@@ -76,9 +81,17 @@ async function load() {
   $('#kQty').textContent = fw(t.qty);
   $('#kMoney').textContent = '¥' + fw(t.money);
   $('#kMen').textContent = n;
-  $('#kOrdersSub').textContent = curSrc === 'erp' ? 'ERP 生产单（不含作废）' : '报价系统下单成功的';
-  $('#kQtySub').textContent = fq(t.qty) + ' 只';
-  $('#kMoneySub').textContent = '¥' + fm(t.money);
+  /* 环比：上月有数才显示涨跌 */
+  const delta = (now, before) => {
+    if (!before || before <= 0) return '<span class="dim">上月无数据</span>';
+    const pc = (now - before) / before * 100;
+    if (Math.abs(pc) < 0.05) return '<span class="dim">与上月持平</span>';
+    return pc > 0 ? '<span class="up">↑ ' + Math.abs(pc).toFixed(1) + '%</span>' : '<span class="down">↓ ' + Math.abs(pc).toFixed(1) + '%</span>';
+  };
+  const po = prev ? prev.total.orders : 0, pq2 = prev ? prev.total.qty : 0, pm2 = prev ? prev.total.money : 0;
+  $('#kOrdersSub').innerHTML = (curSrc === 'erp' ? 'ERP 生产单（不含作废）　' : '报价系统下单成功的　') + delta(t.orders, po);
+  $('#kQtySub').innerHTML = fq(t.qty) + ' 只　' + delta(t.qty, pq2);
+  $('#kMoneySub').innerHTML = '¥' + fm(t.money) + '　' + delta(t.money, pm2);
   $('#kMenSub').textContent = n ? '人均 ¥' + fm(t.money / n) : '';
   const top = cur.list[0];
   const rangeName = curMonth ? curMonth.replace('-', ' 年 ') + ' 月' : '全部';
@@ -90,6 +103,10 @@ async function load() {
   /* 排行 */
   const maxMoney = top ? Math.max(top.money, 1) : 1;
   const rangeName2 = curMonth ? curMonth.replace('-', '年') + '月' : '累计';
+  const prevList = (prev && prev.list) || [];
+  const prevRowMap = {};
+  prevList.forEach(r => { prevRowMap[r.saleMan] = r; });
+  const prevListLen = prevList.length;
   $('#rankList').innerHTML = cur.list.map((row, i) => {
     const pct = t.money > 0 ? (row.money / t.money * 100) : 0;
     const fill = maxMoney > 0 ? Math.max(2, row.money / maxMoney * 100) : 0;
@@ -98,9 +115,14 @@ async function load() {
     const cls = i === 0 ? ' top1' : i === 1 ? ' top2' : i === 2 ? ' top3' : '';
     /* 复制用的一行业绩 */
     const line = '【业绩】' + rangeName2 + ' ' + row.saleMan + '：' + row.orders + ' 单 · ' + fq(row.qty) + ' 只 · ¥' + fm(row.money) + (pct ? '（占比 ' + pct.toFixed(1) + '%）' : '');
+    const prevRow = prevRowMap[row.saleMan];
+    const pd = prevRow && prevRow.money > 0 ? (row.money - prevRow.money) / prevRow.money * 100 : null;
+    const prevTxt = prevRow && prevRow.money > 0
+      ? '· 上月 ¥' + fw(prevRow.money) + ' ' + (Math.abs(pd) < 0.05 ? '持平' : (pd > 0 ? '<span class="up">↑' + Math.abs(pd).toFixed(1) + '%</span>' : '<span class="down">↓' + Math.abs(pd).toFixed(1) + '%</span>'))
+      : (prevList.length ? '· 上月无单' : '');
     return '<div class="rank-item' + cls + '" data-copy="' + esc(line) + '">' +
       '<div class="rank-head"><div class="rank-no">' + (i + 1) + '</div>' +
-      '<div class="rank-who"><div class="rank-name">' + esc(row.saleMan) + '</div><div class="rank-sub">' + row.orders + ' 单 · ' + fq(row.qty) + ' 只</div></div>' +
+      '<div class="rank-who"><div class="rank-name">' + esc(row.saleMan) + '</div><div class="rank-sub">' + row.orders + ' 单 · ' + fq(row.qty) + ' 只</div><div class="rank-prev">' + prevTxt + '</div></div>' +
       '<div class="rank-money"><b>¥' + fm(row.money) + '</b></div>' +
       '<button class="rank-copy" title="复制这位业务员的业绩" data-copy-btn>复制</button></div>' +
       '<div class="bar-track"><div class="bar-fill" style="width:' + fill.toFixed(1) + '%"></div></div>' +
