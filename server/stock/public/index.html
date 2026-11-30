@@ -12,7 +12,7 @@
   <a class="back-link" href="/" title="回到纸杯报价">‹ 返回报价</a>
   <div class="bar-right">
     <span class="dim" id="sumInfo"></span>
-    <button class="btn pri" id="btnSync">同步 ERP 订单…</button>
+    <button class="btn pri" id="btnSync">同步 ERP 组版工单…</button>
     <button class="btn" id="btnReorder">复制补货清单</button>
     <button class="btn" id="btnMov">出入库流水</button>
     <button class="btn" id="btnAdd">入库</button>
@@ -21,7 +21,7 @@
 
 <section class="page on" id="page-stock">
   <div class="card">
-    <h3>开料纸库存 <span class="dim">按张记 · 报价单点「下单ERP」成功后自动扣纸 · 数字可直接改，改了记一条流水</span></h3>
+    <h3>开料纸库存 <span class="dim">按张记 · 跟 ERP「组版下达」联动：排版人下达工单时写的「印 N 张 长×宽×克重」自动扣纸（下单不扣）· 数字可直接改</span></h3>
     <div class="dim" id="syncTip" style="margin-bottom:8px"></div>
     <table id="tblStock"><thead><tr>
       <th>纸张</th><th>材质</th><th>克重</th><th>开料</th><th>库存（张）</th><th>状态</th><th></th>
@@ -38,7 +38,7 @@
 <!-- 同步日期选择弹窗 -->
 <div class="modal-mask" id="syncModal">
   <div class="modal" style="width:min(420px,92vw)">
-    <h3>同步 ERP 订单 <span class="dim">从所选日期到今天，按单号去重，不会重复扣</span></h3>
+    <h3>同步 ERP 组版工单 <span class="dim">从所选日期到今天，按工单号去重，不会重复扣</span></h3>
     <div class="form">
       <label>开始日期<input id="syncFrom" type="date"></label>
     </div>
@@ -49,7 +49,7 @@
       <button class="btn sm" data-days="30">最近 30 天</button>
       <button class="btn sm" data-days="90">最近 90 天</button>
     </div>
-    <div class="dim" id="syncModalTip" style="margin-top:8px"></div>
+    <div class="dim" id="syncModalTip" style="margin-top:8px">同步的是「生产单办公台」里组版下达的工单：排版人写的「共N万印XXXX张 长x宽x克重」就是实际用纸。</div>
     <div class="erp-foot">
       <button class="btn" id="syncCancel">取消</button>
       <button class="btn pri" id="syncGo">开始同步</button>

@@ -46,10 +46,12 @@ function mount(opts) {
   const saveDone = v => writeJson(doneF, v);
 
   const keyOf = (base, gsm, len, wid) => [base || 'cupstock', num(gsm), num(len), num(wid)].join('|');
+  /* 材质中文名兜底（materials.json 里没有的用这个：组版工单进来的单淋膜/涂布等） */
+  const MAT_CN = { cupstock: '口杯纸', danlinmo: '单淋膜', shuanglinmo: '双淋膜', white: '白卡纸', gold: '金箔纸', silver: '银箔纸', foil: '铝箔纸', corr: '瓦楞纸', kraft: '牛皮纸', coated: '涂布纸' };
   const nameOf = (base, gsm, len, wid) => {
     const mats = loadMats();
     const hit = mats.filter(x => x.base === base)[0];
-    const nm = (hit && hit.name) || base;
+    const nm = (hit && hit.name) || MAT_CN[base] || base;
     return nm + ' ' + num(len) + '×' + num(wid) + ' ' + num(gsm) + 'g';
   };
 
@@ -220,55 +222,71 @@ function mount(opts) {
       return send(200, { ok: true, row: touched[0] });
     }
 
-    /* 下单ERP成功后扣纸：body = { no(报价单号), erpCode, qty, cost } */
-    if (p === '/deduct') {
-      const done = loadDone();
-      const dkey = body.no ? 'q:' + body.no : (body.erpCode ? 'e:' + body.erpCode : '');
-      if (dkey && done[dkey]) return send(200, { ok: true, skipped: true, msg: '这张单已经扣过纸' });
-      const calc = calcSheets(body.cost, body.qty);
-      if (!calc.items.length) return send(200, { ok: true, skipped: true, msg: '算不出用纸（茶叶杯或纸配置缺失）', unknown: calc.unknown });
-      const inv = loadInv(), movs = loadMov();
-      const ref = '下单 ' + (body.no || '') + (body.erpCode ? ' → ERP ' + body.erpCode : '');
-      const touched = applyDelta(inv, movs, calc.items, 'order', ref, who);
-      if (dkey) { done[dkey] = Date.now(); saveDone(done); }
-      return send(200, { ok: true, deducted: calc.items.map(x => ({ name: nameOf(x.base, x.gsm, x.len, x.wid), sheets: x.sheets })), unknown: calc.unknown, rows: touched });
-    }
+    /* 下单 ERP 不再扣纸（纸库存只跟「组版下达」联动）。接口保留，返回提示 */
+    if (p === '/deduct') return send(200, { ok: true, skipped: true, msg: '纸库存按组版下达扣，下单不扣' });
 
-    /* 同步 ERP 最近 N 天订单（默认 7 天），按单号去重补扣 */
-    if (p === '/sync-erp') {
-      if (!opts.erpSync) return send(400, { ok: false, error: 'ERP 同步模块不可用' });
-      const days = Math.min(30, Math.max(1, num(body.days) || 7));
+    /* 同步 ERP「组版下达」的工单（生产单办公台 /worder/workmanager）：
+     *   每张工单 remark 里排版人写了「共N万印XXXX张 长x宽x克重」——这就是实际用纸
+     *   paperNum 字段有时也填了张数，优先用；尺寸/克重以 remark 为准（排版人写的是实际领的纸）
+     *   材质前缀取 paper 字段（单淋膜 / 白卡 / 牛皮 / 涂布…）
+     *   按工单号（DL-xxxx）去重；作废工单不扣；status 30(审核)/40(下达)/50(印刷)… 都算已下达
+     * body = { days } 拉最近 N 天创建的工单 */
+    if (p === '/sync-erp' || p === '/sync-layout') {
+      if (!opts.erpWorkorders) return send(400, { ok: false, error: 'ERP 工单同步模块不可用' });
+      const days = Math.min(90, Math.max(1, num(body.days) || 7));
       let r;
-      try { r = await opts.erpSync.recentOrders(days); }
+      try { r = await opts.erpWorkorders(days); }
       catch (e) { return send(502, { ok: false, error: 'ERP 连不上：' + (e.message || e) }); }
       const orders = (r && r.list) || [];
       const done = loadDone();
       const inv = loadInv(), movs = loadMov();
-      const results = []; let deductedCount = 0, skipCount = 0, unmatched = [];
-      for (const o of orders) {
-        if (num(o.voidFlag) === 1) continue;                    // 作废单不扣
-        const dkey = 'e:' + o.code;
-        if (done[dkey]) { skipCount++; results.push({ code: o.code, skip: '已扣过' }); continue; }
-        /* 找对应报价单：ERP 备注「报价单 PC…」或同号报价单 */
-        const qno = (o.remark && /PC\d{8}-\d+/.test(o.remark) ? (o.remark.match(/PC\d{8}-\d+/) || [])[0] : null);
-        const rec = qno ? opts.findQuote && opts.findQuote(qno) : null;
-        let calc = { items: [], unknown: [] };
-        if (rec && rec.cost) calc = calcSheets(rec.cost, o.orderQty || o.qty);
-        if (!calc.items.length) {
-          /* 报价单没有/没有成本快照 → 按订单名猜杯型，用默认配置估 */
-          calc = calcByGuess(o);
-        }
-        if (!calc.items.length) { unmatched.push({ code: o.code, reason: '识别不出杯型/纸种' }); results.push({ code: o.code, skip: '识别不出' }); continue; }
-        applyDelta(inv, movs, calc.items, 'sync', '同步 ' + o.code + ' ' + (o.customer || ''), who);
+      const results = []; let deductedCount = 0, skipCount = 0, unmatched = [], voidCount = 0;
+      for (const w of orders) {
+        if (num(w.voidFlag) === 1 || num(w.status) === 100) { voidCount++; continue; }    // 作废工单不扣
+        const dkey = 'w:' + (w.name || w.code || w.id);
+        if (done[dkey]) { skipCount++; continue; }
+        const u = parseWorkorderPaper(w);
+        if (!u.items.length) { unmatched.push({ name: w.name, remark: String(w.remark || '').slice(0, 60) }); results.push({ name: w.name, skip: '识别不出用纸' }); continue; }
+        applyDelta(inv, movs, u.items, 'layout', '组版 ' + (w.name || '') + (w.product ? ' ' + w.product : ''), who);
         done[dkey] = Date.now();
         deductedCount++;
-        results.push({ code: o.code, deduct: calc.items.map(x => nameOf(x.base, x.gsm, x.len, x.wid) + '×' + x.sheets) });
+        results.push({ name: w.name, deduct: u.items.map(x => nameOf(x.base, x.gsm, x.len, x.wid) + '×' + x.sheets) });
       }
       saveInv(inv); saveMov(movs); saveDone(done);
-      return send(200, { ok: true, total: orders.length, deducted: deductedCount, skipped: skipCount, unmatched: unmatched, results: results.slice(0, 50) });
+      return send(200, { ok: true, total: orders.length, deducted: deductedCount, skipped: skipCount, voided: voidCount, unmatched: unmatched, results: results.slice(0, 80) });
     }
 
     return send(404, { ok: false, error: 'not found' });
+  }
+
+  /* 解析一张组版工单的实际用纸：
+   *   remark「DL-3343-9盎司-11.30 共10万印5070张黄道领850x530x210 克@@加急」→ 单淋膜 850×530 210g × 5070 张
+   *   张数：paperNum 优先，没有就从 remark 抓「印N张」
+   *   尺寸克重：remark 里的「长x宽x克重」优先（排版人写的实际领纸），没有就用 paperWidth×paperHeight + paperSuttle 的克重
+   *   材质：paper 字段「单淋膜」等；没有就从 paperSuttle 名字去克重 */
+  function parseWorkorderPaper(w) {
+    const r = String(w.remark || '');
+    const items = [];
+    const mz = r.match(/印\s*(\d+)\s*张/);
+    const sheets = num(w.paperNum) > 0 ? Math.round(num(w.paperNum)) : (mz ? parseInt(mz[1], 10) : 0);
+    if (!(sheets > 0)) return { items: items };
+    const ms = r.match(/(\d{3,4})\s*[x×X*]\s*(\d{3,4})\s*[x×X*]\s*(\d{2,3})\s*(?:克|g)/i);
+    let len = 0, wid = 0, gsm = 0;
+    if (ms) { len = num(ms[1]); wid = num(ms[2]); gsm = num(ms[3]); }
+    else {
+      len = num(w.paperWidth); wid = num(w.paperHeight);
+      const g = String(w.paperSuttle || '').match(/(\d{2,3})\s*g/i); gsm = g ? num(g[1]) : 0;
+    }
+    if (!(len > 0 && wid > 0 && gsm > 0)) return { items: items };
+    /* 材质：paper 字段（「单淋膜」「白卡纸」「涂布纸」）→ 库存里的材质代码；认不出就用去掉克重的纸种名 */
+    let base = String(w.paper || '').trim();
+    if (!base) base = String(w.paperSuttle || '').replace(/\d+\s*g$/i, '').trim();
+    base = base.replace(/纸$/, '');
+    const code = { '单淋膜': 'danlinmo', '口杯': 'cupstock', '双淋膜': 'shuanglinmo', '白卡': 'white', '金箔': 'gold', '银箔': 'silver', '铝箔': 'foil', '牛皮': 'kraft', '涂布': 'coated', '瓦楞': 'corr' }[base] || base || 'cupstock';
+    /* 开料长宽按大的在前（库存 key 统一 len≥wid） */
+    const L = Math.max(len, wid), W = Math.min(len, wid);
+    items.push({ key: keyOf(code, gsm, L, W), base: code, gsm: gsm, len: L, wid: W, sheets: sheets });
+    return { items: items };
   }
 
   /* 按 ERP 订单猜杯型估纸（无对应报价单时的兜底）

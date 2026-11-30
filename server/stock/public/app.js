@@ -35,7 +35,7 @@ async function api(method, url, body) {
 }
 const fmtDt = ts => ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }).slice(5, 16) : '';
 
-const MAT_NAMES = { cupstock: '口杯纸', white: '白卡纸', gold: '金箔纸', silver: '银箔纸', foil: '铝箔纸', corr: '瓦楞纸', kraft: '牛皮纸' };
+const MAT_NAMES = { cupstock: '口杯纸', danlinmo: '单淋膜', shuanglinmo: '双淋膜', white: '白卡纸', gold: '金箔纸', silver: '银箔纸', foil: '铝箔纸', corr: '瓦楞纸', kraft: '牛皮纸', coated: '涂布纸' };
 let SRV_MATS = [];                                        // 服务器名单（报价系统同步过来的，优先用）
 const matName = b => {
   const hit = SRV_MATS.filter(x => x.base === b)[0];
@@ -61,7 +61,7 @@ async function load() {
       '<td>' + esc(matName(row.base)) + '</td><td>' + row.gsm + 'g</td><td>' + row.len + '×' + row.wid + '</td>' +
       '<td><input type="number" step="1" value="' + q + '" data-set="' + esc(row.key) + '" style="width:100px" title="直接改成实际数量"></td>' +
       '<td>' + st + '</td><td></td></tr>';
-  }).join('') || '<tr><td colspan="7" class="dim">还没有库存记录。点「同步 ERP」扣掉最近订单的用纸，或点「入库」登记现有库存。</td></tr>';
+  }).join('') || '<tr><td colspan="7" class="dim">还没有库存记录。点「同步 ERP 组版工单」扣掉已下达工单的用纸，或点「入库」登记现有库存。</td></tr>';
   $('#baseList').innerHTML = rows.map(x => '<option value="' + esc(x.base) + '">').join('');
 }
 
@@ -93,15 +93,15 @@ $('#syncGo').addEventListener('click', async () => {
   const from = $('#syncFrom').value;
   if (!from) { $('#syncModalTip').textContent = '先选开始日期'; return; }
   const days = Math.max(1, Math.ceil((Date.now() - new Date(from + 'T00:00:00').getTime()) / 86400000));
-  $('#syncModalTip').textContent = '正在同步 ' + from + ' 到今天的订单…';
+  $('#syncModalTip').textContent = '正在同步 ' + from + ' 到今天组版下达的工单…';
   $('#syncGo').disabled = true;
   const r = await api('POST', '/sync-erp', { days: days });
   $('#syncGo').disabled = false;
   if (!r.ok) { $('#syncModalTip').textContent = '同步失败：' + (r.error || ''); return; }
-  const msg = '同步完成：ERP 共 ' + r.total + ' 单，新扣纸 ' + r.deducted + ' 单，已扣过跳过 ' + r.skipped + ' 单' +
-    (r.unmatched && r.unmatched.length ? '，识别不出 ' + r.unmatched.length + ' 单' : '');
+  const msg = '同步完成：组版工单 ' + r.total + ' 张，新扣纸 ' + r.deducted + ' 张，已扣过跳过 ' + r.skipped + ' 张' + (r.voided ? '，作废 ' + r.voided + ' 张' : '') +
+    (r.unmatched && r.unmatched.length ? '，识别不出 ' + r.unmatched.length + ' 张' : '');
   $('#syncModalTip').textContent = msg;
-  $('#syncTip').textContent = dstr(new Date()) + ' 同步（自 ' + from + '）：新扣 ' + r.deducted + ' 单，跳过已扣 ' + r.skipped + ' 单';
+  $('#syncTip').textContent = dstr(new Date()) + ' 同步（自 ' + from + '）：新扣 ' + r.deducted + ' 张工单，跳过已扣 ' + r.skipped + ' 张';
   load();
 });
 
@@ -116,7 +116,7 @@ $('#btnMov').addEventListener('click', async () => {
   if (card.style.display !== 'none') { card.style.display = 'none'; return; }
   const r = await api('GET', '/movements?limit=100');
   if (!r.ok) { toast(r.error || '取不到流水'); return; }
-  const kinds = { order: '下单扣纸', sync: '同步补扣', adjust: '手工调整', in: '入库' };
+  const kinds = { layout: '组版下达扣纸', order: '下单扣纸', sync: '同步补扣', adjust: '手工调整', in: '入库' };
   $('#tblMov tbody').innerHTML = (r.list || []).map(m => {
     const row = rows.filter(x => x.key === m.key)[0];
     const nm = row ? matName(row.base) + ' ' + row.len + '×' + row.wid + ' ' + row.gsm + 'g' : (m.note || m.key);

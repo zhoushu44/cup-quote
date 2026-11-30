@@ -71,6 +71,21 @@ try {
     specs: STOCK_SPECS,
     matName: function (base) { return base; },
     startN: 8,
+    /* 纸库存按「组版下达」工单扣：拉 ERP 生产单办公台最近 N 天的工单
+     * 接口 GET /work/workmanager/statuslist（页面 /worder/workmanager 用的就是这个） */
+    erpWorkorders: async function (days) {
+      const since = new Date(Date.now() - days * 86400000);
+      const d = since.getFullYear() + '-' + String(since.getMonth() + 1).padStart(2, '0') + '-' + String(since.getDate()).padStart(2, '0');
+      const list = [];
+      for (let page = 1; page <= 40; page++) {
+        const j = await erp.api(DATA, '/work/workmanager/statuslist?pageNum=' + page + '&pageSize=100&status=all&onlyself=false&order=desc');
+        const rows = j.rows || [];
+        rows.forEach(x => { if (String(x.createTime || '') >= d) list.push(x); });
+        const oldest = rows.length ? String(rows[rows.length - 1].createTime || '') : '';
+        if (rows.length < 100 || oldest < d) break;
+      }
+      return { list: list };
+    },
     erpSync: {
       /* ERP 最近 N 天的销售订单（走 erp.js 的会话；erp.js 没配账号时抛错由接口转成 502） */
       recentOrders: async function (days) {
