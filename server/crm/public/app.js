@@ -302,7 +302,7 @@ async function copyList(v) {
   $('#copyModal [data-t=copylist]').onchange = updateCopyCount;
 }
 function pickedCopyRows() {
-  return $('#copyModal input[data-copy]:checked').map(c => copyCtx.rows.filter(x => x.id === Number(c.dataset.copy) || x.id === c.dataset.copy)[0]).filter(Boolean);
+  return $$('#copyModal input[data-copy]:checked').map(c => copyCtx.rows.filter(x => x.id === Number(c.dataset.copy) || x.id === c.dataset.copy)[0]).filter(Boolean);
 }
 function updateCopyCount() {
   $('#copyCount').textContent = '已选 ' + pickedCopyRows().length + ' / ' + copyCtx.rows.length + ' 个';
