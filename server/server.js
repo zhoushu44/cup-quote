@@ -714,14 +714,12 @@ async function serveApi(req, res, url) {
         if (!order.mouldFactory) order.mouldFactory = '车间';
         /* 包装要求（packageInfo）：随单写入，普通下单流程 ERP 里就有这栏 */
         order.packageInfo = String(body3.packInfo || '').slice(0, 100) || null;
-        /* 版面图：先传到 ERP 的设计稿库，再把地址挂到订单上 */
+        /* 版面图 → ERP 的「对稿图」（proofImage，客户来稿那栏）。
+         * 不再传设计稿库（filePath/thumb/fileName 是设计部门用的，下单时不该占）。
+         * 只要有图就传，不看「需设计」 */
         if (body3.design && body3.design.b64) {
-          const up = await erp.uploadDesign(DATA, body3.design.name || 'layout.jpg', body3.design.b64);
-          order.filePath = up.url;
-          order.thumb = up.url;
-          order.fileName = up.fileName;
-          if (Number(body3.design.w) > 0) order.width = Number(body3.design.w);
-          if (Number(body3.design.h) > 0) order.height = Number(body3.design.h);
+          const up = await erp.uploadProof(DATA, body3.design.name || 'layout.jpg', body3.design.b64);
+          order.proofImage = up.url;
         }
         order.customId = cust.id;
         order.customer = cust.name;

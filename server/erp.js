@@ -182,6 +182,34 @@ async function createOrder(DATA, body) {
   return { id: id, code: code };
 }
 
+/* ---------- 对稿图（客户来稿）上传 ----------
+ * 通用上传 /common/upload（若依），返回 {url, fileName, newFileName}；订单上写 proofImage 字段。
+ * 和「设计稿」不同：设计稿进设计稿库（filePath/thumb，设计部门用），对稿图是客户给的图，印刷对稿用 */
+async function uploadProof(DATA, name, b64) {
+  const c = loadCfg(DATA);
+  await ensureLogin(DATA);
+  const buf = Buffer.from(String(b64).replace(/^data:[^,]+,/, ''), 'base64');
+  const boundary = '----qp' + Date.now().toString(36);
+  const head = Buffer.from(
+    '--' + boundary + '\r\n' +
+    'Content-Disposition: form-data; name="file"; filename="' + String(name || 'proof.jpg').replace(/"/g, '') + '"\r\n' +
+    'Content-Type: image/jpeg\r\n\r\n', 'utf8');
+  const tail = Buffer.from('\r\n--' + boundary + '--\r\n', 'utf8');
+  const body = Buffer.concat([head, buf, tail]);
+  const r = await fetch(c.url + '/prod-api/common/upload', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'multipart/form-data; boundary=' + boundary },
+    body: body
+  });
+  if (r.status === 401 && !arguments[3]) {
+    token = null;
+    return uploadProof(DATA, name, b64, true);
+  }
+  const j = await r.json().catch(function () { return {}; });
+  if (!j.url) throw new Error('对稿图上传失败：' + JSON.stringify(j).slice(0, 200));
+  return { url: j.url, fileName: j.fileName || j.newFileName || name, originalFilename: j.originalFilename || name };
+}
+
 /* ---------- 设计稿（版面图）上传 ---------- */
 /* 单文件，multipart 字段名必须是 file；返回 {url, originalFilename} */
 async function uploadDesign(DATA, name, b64) {
@@ -229,5 +257,5 @@ module.exports = {
   login: login, findCustomers: findCustomers, ensureCustomer: ensureCustomer,
   products: products, packages: packages, createOrder: createOrder, uploadDesign: uploadDesign,
   processTemplate: processTemplate, productPapers: productPapers, saleManList: saleManList,
-  api: api
+  api: api, uploadProof: uploadProof
 };

@@ -40,7 +40,8 @@
     crafts: [],
     plateAmort: false,
     urgent: false,
-    quoteTier: 1,            // 对客户展示哪一档：0 经销商 / 1 公司 / 2 个人
+    quoteTier: 1,            // 对客户展示哪一档：0 经销商 / 1 公司 / 2 个人 / 3 自定义单价
+    customPrice: 0,          // 自定义档位的单价（元/只），0 = 没填
     quote: { customer: '', contact: '', date: today(), freight: 0, other: 0, buyerTaxNo: '', buyerAddr: '', designName: '' },
     invoice: 'none',
     shipping: 'none',
@@ -737,7 +738,7 @@
     var tr = taxRate();          // 按开票类型取税点
     var urgentFee = state.urgent ? (num(p.urgentFee) || 0) : 0;   // 加急费按单计
 
-    return D.tiers.map(function (t) {
+    var rows = D.tiers.map(function (t) {
       var price = cost / (1 - Math.min(t.margin, 0.9));
       price *= (1 + tr);
       var step = p.round > 0 ? p.round : 0.001;
@@ -749,6 +750,11 @@
         gross: (price - cost * (1 + tr)) * state.qty
       };
     });
+    /* 最后一行「自定义」：业务员自己输单价（不填就按成本价占位） */
+    var cp = num(state.customPrice);
+    rows.push({ name: '自定义', margin: null, custom: true, cost: cost, price: cp, amount: cp * state.qty + urgentFee, urgentFee: urgentFee,
+      gross: (cp - cost * (1 + tr)) * state.qty });
+    return rows;
   }
 
   /* ---------------- 渲染 ---------------- */
@@ -1019,17 +1025,35 @@
       };
       row.appendChild(g);
       row.appendChild(el('span', 'ptxt', 'g'));
-      /* 纸张材质 */
+      /* 纸张材质：普通材质 + 末尾「外贴X杯」组合项（选了 → 结构切外贴、外层用该材质、内层口杯纸） */
       var sel = document.createElement('select');
-      sel.title = '纸张（吨价取成本页纸库里该材质的价）';
+      sel.title = '纸张（吨价取成本页纸库里该材质的价）；「外贴X杯」会自动把结构改成外贴';
       var curBase = p.base || (paperById(L.paperId).base) || 'cupstock';
+      var isOuterNow = cc.structure === 'outer' && i === 1;
+      var outerOpt = isOuterNow ? 'outer:' + curBase : '';
       sel.innerHTML = matOptions().map(function (m) {
-        return '<option value="' + m.base + '"' + (m.base === curBase ? ' selected' : '') + '>' + esc(m.name) + '</option>';
-      }).join('');
+        return '<option value="' + m.base + '"' + (m.base === curBase && !isOuterNow ? ' selected' : '') + '>' + esc(m.name) + '</option>';
+      }).join('') +
+        '<option value="" disabled>──── 外贴 ────</option>' +
+        [{ b: 'white', n: '白卡' }, { b: 'silver', n: '银箔' }, { b: 'foil', n: '铝箔' }, { b: 'gold', n: '金箔' }, { b: 'kraft', n: '牛皮' }].map(function (o) {
+          return '<option value="outer:' + o.b + '"' + (outerOpt === 'outer:' + o.b ? ' selected' : '') + '>外贴' + o.n + '杯</option>';
+        }).join('');
       sel.onchange = function () {
-        if (!selAll[i]) selAll[i] = { base: this.value, gsm: 0 };
-        selAll[i].base = this.value;
-        selAll[i].gsm = num(p.gsm) || num(selAll[i].gsm) || 0;
+        var v = this.value;
+        if (v.indexOf('outer:') === 0) {
+          var ob = v.slice(6);
+          /* 结构切外贴（会补出第 2 层），内层口杯纸、外层该材质 */
+          setStructure('outer');
+          var c2 = cupCfg(spec());
+          if (!c2.layers[0].paperId) c2.layers[0].paperId = defaultPaperId(spec(), 0, 'outer');
+          if (!c2.layers[1].paperId) c2.layers[1].paperId = defaultPaperId(spec(), 1, 'outer');
+          var inner = effPaper(spec(), c2.layers[0], 0);
+          state.paperSel[spec().id] = { 0: { base: inner.base || 'cupstock', gsm: num(inner.gsm) || 268 }, 1: { base: ob, gsm: num(effPaper(spec(), c2.layers[1], 1).gsm) || 300 } };
+        } else {
+          if (!selAll[i]) selAll[i] = { base: v, gsm: 0 };
+          selAll[i].base = v;
+          selAll[i].gsm = num(p.gsm) || num(selAll[i].gsm) || 0;
+        }
         save(); renderPapers(); sync();
       };
       row.appendChild(sel);
@@ -1064,11 +1088,19 @@
     rows.forEach(function (r, i) {
       var tr = document.createElement('tr');
       if (i === state.quoteTier) tr.className = 'sel';
-      tr.innerHTML =
-        '<td>' + r.name + (i === state.quoteTier ? '<span class="tag">对客</span>' : '') + '</td>' +
-        '<td class="r"><input class="mg" type="number" min="0" max="90" step="1" data-i="' + i + '" value="' + (r.margin * 100).toFixed(0) + '"><span class="pct">%</span></td>' +
-        '<td class="r price">¥' + fp(r.price) + '</td>' +
-        '<td class="r amt">¥' + fm(r.amount) + '</td>';
+      if (r.custom) {
+        tr.innerHTML =
+          '<td>' + r.name + (i === state.quoteTier ? '<span class="tag">对客</span>' : '') + '<span class="dim" style="margin-left:4px">自己填单价</span></td>' +
+          '<td class="r dim">—</td>' +
+          '<td class="r price"><input class="cp" type="number" min="0" step="0.001" id="customPriceInp" value="' + (r.price > 0 ? r.price : '') + '" placeholder="填单价" style="width:92px;text-align:right"></td>' +
+          '<td class="r amt">' + (r.price > 0 ? '¥' + fm(r.amount) : '<span class="dim">—</span>') + '</td>';
+      } else {
+        tr.innerHTML =
+          '<td>' + r.name + (i === state.quoteTier ? '<span class="tag">对客</span>' : '') + '</td>' +
+          '<td class="r"><input class="mg" type="number" min="0" max="90" step="1" data-i="' + i + '" value="' + (r.margin * 100).toFixed(0) + '"><span class="pct">%</span></td>' +
+          '<td class="r price">¥' + fp(r.price) + '</td>' +
+          '<td class="r amt">¥' + fm(r.amount) + '</td>';
+      }
       tb.appendChild(tr);
     });
     $$('#tierTable .mg').forEach(function (inp) {
@@ -1077,12 +1109,23 @@
         sync();
       };
     });
+    var cp = $('#customPriceInp');
+    if (cp) {
+      cp.oninput = function () {
+        state.customPrice = num(cp.value);
+        /* 填了就自动选「自定义」这一档对外 */
+        if (state.customPrice > 0) state.quoteTier = rows.length - 1;
+        sync();
+      };
+      cp.onfocus = function () { state.quoteTier = rows.length - 1; sync(); };
+    }
     $('#unitCostOut').value = fp(rows[0].cost);
     var d = costDetail();
     var urgentTxt = state.urgent ? '　|　加急费 ¥' + fm(num(state.params.urgentFee) || 0) + '/单' : '';
     var noFitTxt = (d.pd && d.pd.noFit) ? '　|　<span style="color:#c0392b;font-weight:600">⚠ 有纸张拼版放不下，纸成本未计入，请到成本页「纸杯」填拼版</span>' : '';
+    var tierName = rows[state.quoteTier] ? rows[state.quoteTier].name : D.tiers[state.quoteTier].name;
     $('#tierNote').innerHTML = '<b>' + fq(state.qty) + '</b> 只　|　成本 <b>¥' + fp(rows[0].cost) + '</b>/只　|　' +
-      bracketHint() + '　|　<span style="color:var(--ac)">报价单只给「' + D.tiers[state.quoteTier].name + '」</span>' + urgentTxt + noFitTxt;
+      bracketHint() + '　|　<span style="color:var(--ac)">报价单只给「' + tierName + '」</span>' + urgentTxt + noFitTxt;
     renderCostBreak(d);
   }
 
@@ -2901,6 +2944,14 @@
   /* 从粘贴的文字里抠「版面名称」：老系统习惯把杯型 + 版号 + 版面名写在一起，如
    *   「9盎司c-80039友晨口腔 5000只 300克」「欧8中空Y-19285无锡援疆沙棘桂花茶 1万」
    * 杯型前缀去掉，剩下「c-80039友晨口腔」就是版面名（版号大小写原样保留，下单 ERP 时前面再拼杯型） */
+  /* 版面名去掉开头的杯型前缀：用户手填「9盎司c-80039友晨口腔」时存「c-80039友晨口腔」
+   * （下单 ERP 时会再按杯型拼前缀，不去掉会变成「9盎司9盎司c-80039…」） */
+  function stripDesignHead(raw) {
+    var s = String(raw || '').replace(/\s+/g, '').trim();
+    s = s.replace(/^(?:\d+(?:\.\d+)?\s*(?:盎司|安士|oz)\s*(?:中空|单层|双层|外贴)?|欧\s*\d+\s*(?:盎司)?\s*(?:中空|单层|双层|外贴)?|\d+中空)/, '');
+    return s.trim();
+  }
+
   function parseDesignName(raw) {
     var t = String(raw || '').replace(/\u3000/g, ' ').trim();
     /* 杯型前缀 → 版号（字母-数字） → 版面名（到「数量表达式」或 克重/结构/工艺/备注 为止，允许中间有空格）
@@ -3085,7 +3136,7 @@
   function confirmCust() {
     var d = custDraft || {};
     state.quote.customer = String(d.customer || '').trim();
-    state.quote.designName = String(d.designName || '').trim();
+    state.quote.designName = stripDesignHead(String(d.designName || '').trim());
     state.quote.buyerTaxNo = String(d.taxNo || '').trim();
     state.quote.contact = String(d.contact || '').trim();
     state.quote.buyerAddr = String(d.addr || '').trim();
@@ -4779,6 +4830,8 @@
 
   function syncCore(swapped) {
     ['#specSelect', '#specSelect2'].forEach(function (s) { var n = $(s); if (n) n.value = state.specId; });
+    var qts = $('#quoteTierSel'); if (qts) qts.value = String(state.quoteTier);
+    var qts = $('#quoteTierSel'); if (qts) qts.value = String(state.quoteTier);
     ['#qtyInput', '#qtyInput2'].forEach(function (s) { var n = $(s); if (n) n.value = state.qty; });
     renderSpecLine();
     renderStruct();
@@ -5363,7 +5416,7 @@
   /* ==================== 已保存报价单 ==================== */
   /* 一张报价单 = 报价内容（inputs，客户 / 杯型 / 数量 / 工艺 / 版面图…）
      + 当时的成本表（cost）。打开旧单时成本表只是临时换进去算一下，不覆盖现在的成本表 */
-  var QUOTE_KEYS = ['specId', 'lining', 'qty', 'crafts', 'plateAmort', 'urgent', 'quoteTier', 'quote', 'invoice', 'shipping', 'freightPay',
+  var QUOTE_KEYS = ['specId', 'lining', 'qty', 'crafts', 'plateAmort', 'urgent', 'quoteTier', 'customPrice', 'quote', 'invoice', 'shipping', 'freightPay',
     'mode', 'tea', 'ocrText', 'custOcrText', 'quoteImg', '_no', '_noDate', 'paperSel'];
   var FP_KEYS = QUOTE_KEYS.filter(function (k) { return k !== '_no' && k !== '_noDate'; });
   var COST_KEYS = ['cupPaper', 'gradients', 'paper', 'paperStock', 'sizesExtra', 'matsExtra', 'proc', 'craftGrid', 'addon', 'lead', 'shipGrid', 'wt', 'boxCfg',
@@ -5644,27 +5697,37 @@
     var sn = structName || '';
     var eu = /欧\s*8/.test(specName || '') || /欧\s*(\d+)/.test(String(specName || '')) && (function (m) { return oz === num(m && m[1]); })(String(specName || '').match(/欧\s*(\d+)/));
     var euN = (String(specName || '').match(/欧\s*(\d+)/) || [])[1];
-    if (/外贴/.test(sn)) return euN ? ('欧' + euN + '外贴') : (oz + '外贴');
+    if (/外贴/.test(sn)) return euN ? ('欧' + euN + '外贴') : (oz + '盎司外贴');
     if (euN) return /双|中空/.test(sn) ? ('欧' + euN + '中空') : ('欧' + euN + '单层');
     return /双|中空/.test(sn) ? (oz + '盎司中空') : (oz + '盎司');
   }
   /* 订单名 = 杯型前缀 + 版面名称（如「9盎司c-80039友晨口腔」）。
    * 版面名称是业务员给这个版起的（版号 + 名字），文字识别会自动带出，也可在客户信息里改；
+   * 版面名如果已经以杯型开头（如「9盎司c-79995…」）就直接用，不再重复拼前缀；
    * 没填版面名时回退用客户公司简称（去掉有限公司等后缀） */
   function erpOrderName(q) {
     var head = erpNameHead(num(q.spec && q.spec.oz) || 0, q.struct, q.spec && q.spec.name);
     var dn = String(q.designName || state.quote.designName || '').replace(/\s+/g, '').trim();
-    if (dn) return (head + dn).slice(0, 60);
+    if (dn) {
+      if (dn.indexOf(head) === 0) return dn.slice(0, 60);        // 已带杯型前缀，不重复拼
+      return (head + dn).slice(0, 60);
+    }
     var cust = String(q.customer || '').trim()
       .replace(/[（(][^）)]*[）)]/g, '')
       .replace(/(股份有限公司|有限责任公司|有限公司|集团公司|公司|工作室|经营部|商行)$/, '')
       .trim();
     if (cust.length > 14) cust = cust.slice(0, 14);
+    if (cust.indexOf(head) === 0) return cust.slice(0, 60);
     return (head + cust).slice(0, 60);
   }
-  /* 版面说明（老系统 mainOrderInfo）：四色;正印;印刷要求(按图印刷,); 工艺夹在中间 */
+  /* 版面说明（老系统 mainOrderInfo）：四色;正印;印刷要求(按图印刷,); 工艺夹在中间
+   * 外贴杯按老系统写法：四色;内杯(铝箔,);正印;… —— 外层材质写进「内杯(材质,)」 */
   function erpLayoutText(q) {
     var parts = ['四色'];
+    if (/外贴/.test(q.struct || '')) {
+      var om = String(q.paper || '').match(/外(?:杯|层)[^\n]{0,6}?(金箔|银箔|铝箔|白卡|牛皮)/);
+      parts.push('内杯(' + (om ? om[1] : '铝箔') + ',)');
+    }
     (q.crafts || []).forEach(function (c) { if (c) parts.push(c); });
     parts.push('正印', '印刷要求(按图印刷,)');
     return parts.join(';') + ';';
@@ -5810,7 +5873,8 @@
         logistics: $('#erpLogi').value.trim(),
         packInfo: (selK.value === 'custom' && $('#erpPack')) ? $('#erpPack').value.trim() : '',
         paper: paperSel,
-        design: (needDesign && state.quoteImg && state.quoteImg.src) ? {
+        /* 有版面图就传到 ERP 对稿图（proofImage），不看「需设计」 */
+        design: (state.quoteImg && state.quoteImg.src) ? {
           name: (q.no ? q.no : 'layout') + '-版面图.jpg',
           b64: state.quoteImg.src,
           w: state.quoteImg.w || 0, h: state.quoteImg.h || 0
