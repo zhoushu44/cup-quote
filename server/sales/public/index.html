@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>业务员业绩 · 按下单统计</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="bar">
+  <div class="logo">业绩表</div>
+  <a class="back-link" href="/" title="回到纸杯报价">‹ 返回报价</a>
+  <div class="bar-right">
+    <label class="dim">月份 <select id="selMonth"></select></label>
+    <span class="dim" id="sumInfo"></span>
+    <button class="btn" id="btnCopy">复制汇总</button>
+    <button class="btn" id="btnCsv">导出明细 CSV</button>
+    <button class="btn" id="btnDetail">下单明细</button>
+  </div>
+</div>
+
+<section class="page on">
+  <div class="card">
+    <h3>业务员业绩 <span class="dim">按报价单「下单ERP」成功的生产单统计 · 金额为报价单合计（含运费等）</span></h3>
+    <table id="tblSales"><thead><tr>
+      <th>业务员</th><th>下单数</th><th>数量（只）</th><th>金额（元）</th><th>占比</th><th>主要产品</th>
+    </tr></thead><tbody></tbody></table>
+  </div>
+  <div class="card" id="detailCard" style="display:none">
+    <h3>下单明细 <span class="dim">最近 500 条</span></h3>
+    <table id="tblDetail"><thead><tr>
+      <th>日期</th><th>业务员</th><th>报价单</th><th>ERP 单号</th><th>订单名</th><th>产品</th><th>数量</th><th>金额</th><th>客户</th>
+    </tr></thead><tbody></tbody></table>
+  </div>
+</section>
+
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -898,6 +898,13 @@ tr.drag-over { box-shadow: inset 0 2px 0 var(--ac); }
   border: none; border-radius: 50%; background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 14px; cursor: pointer;
 }
 .qimg-x:hover { background: #c0392b; }
+/* 版面图放大查看层 */
+.img-viewer {
+  display: none; position: fixed; inset: 0; z-index: 1200; background: rgba(20, 16, 10, .82);
+  align-items: center; justify-content: center; cursor: zoom-out; padding: 24px;
+}
+.img-viewer.on { display: flex; }
+.img-viewer img { max-width: 96vw; max-height: 92vh; object-fit: contain; border-radius: 6px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
 label.lbl-up { cursor: pointer; user-select: none; }
 label.lbl-up:hover { color: var(--ac); }
 

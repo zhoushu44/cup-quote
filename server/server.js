@@ -40,6 +40,7 @@ try {
  * 开料纸按张记；下单ERP成功后自动扣纸；同步 ERP 最近 7 天订单补扣（按单号去重）。 */
 const STOCK_API = '/api/stock/';
 const STOCK_WEB = '/stock';
+const SALES_WEB = '/sales';
 const stockMod = require('./stock');
 function num(v) { const n = parseFloat(v); return isFinite(n) ? n : 0; }
 let stockApi = null;
@@ -217,7 +218,51 @@ function search(q) {
   return out;
 }
 
-/* ---------- 工具 ---------- */
+/* ---------- 业务员业绩（按下单ERP成功的报价单统计） ----------
+ * month = 'YYYY-MM'：只统计这个月下的单；空 = 全部。
+ * 老报价单的 erp 里没有 saleMan 时，用报价单里记的业务员字段（inputs.quote.saleMan）或归「（未填）」 */
+function salesReport(month) {
+  const byMan = {};                // 业务员 → {orders, qty, money, products:{}}
+  const details = [];
+  for (const f of fs.readdirSync(QDIR)) {
+    if (!f.endsWith('.json')) continue;
+    let rec;
+    try { rec = JSON.parse(fs.readFileSync(path.join(QDIR, f), 'utf8')); } catch (e) { continue; }
+    const erp = rec.data && rec.data.erp;
+    if (!erp || !erp.code) continue;                              // 没下过 ERP 的不算
+    const ts = Number(erp.ts) || rec.ts || 0;
+    const d = new Date(ts);
+    const ym = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    if (month && ym !== month) continue;
+    const man = String(erp.saleMan || (rec.data.inputs && rec.data.inputs.quote && rec.data.inputs.quote.saleMan) || '').trim() || '（未填业务员）';
+    const qty = Number(erp.qty) || Number(rec.qty) || 0;
+    const money = Number(erp.money) || Number(rec.total) || 0;
+    const product = String(erp.product || rec.spec || '');
+    const row = byMan[man] || (byMan[man] = { saleMan: man, orders: 0, qty: 0, money: 0, products: {} });
+    row.orders++; row.qty += qty; row.money += money;
+    row.products[product] = (row.products[product] || 0) + qty;
+    details.push({ ts: ts, date: ymdDash(d), saleMan: man, no: rec.no, erpCode: erp.code, name: erp.name || '', product: product, qty: qty, money: money, customer: rec.cust || '' });
+  }
+  const list = Object.values(byMan).sort((a, b) => b.money - a.money);
+  details.sort((a, b) => b.ts - a.ts);
+  const total = { orders: 0, qty: 0, money: 0 };
+  list.forEach(r => { total.orders += r.orders; total.qty += r.qty; total.money += r.money; });
+  /* 有数据的月份清单（给页面下拉用） */
+  const months = {};
+  for (const f of fs.readdirSync(QDIR)) {
+    if (!f.endsWith('.json')) continue;
+    try {
+      const rec = JSON.parse(fs.readFileSync(path.join(QDIR, f), 'utf8'));
+      const erp = rec.data && rec.data.erp;
+      if (!erp || !erp.code) continue;
+      const d = new Date(Number(erp.ts) || rec.ts || 0);
+      const ym = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      months[ym] = (months[ym] || 0) + 1;
+    } catch (e) { /* 坏文件跳过 */ }
+  }
+  return { month: month, list: list, total: total, details: details.slice(0, 500), months: Object.keys(months).sort().reverse() };
+}
+function ymdDash(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function send(res, code, body, head) {
   const h = Object.assign({
     'Content-Type': 'application/json; charset=utf-8',
@@ -292,13 +337,18 @@ function serveStatic(req, res, url, base) {
 
 /* ---------- 接口 ---------- */
 async function serveApi(req, res, url) {
-  const m = url.pathname.match(/^\/api\/(search|quote|seq|erp|cost)(?:\/([a-z0-9]+))?$/i);
+  const m = url.pathname.match(/^\/api\/(search|quote|seq|erp|cost|sales)(?:\/([a-z0-9]+))?$/i);
   const route = m && m[1].toLowerCase();
   const arg = m && m[2];
   const jsonHead = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 
   if (route === 'search' && req.method === 'GET') {
     return json(res, 200, { ok: true, list: search(url.searchParams.get('q') || '') });
+  }
+
+  /* 业务员业绩：按「下单ERP」成功的报价单统计（rec.data.erp），按月汇总 + 明细 */
+  if (route === 'sales' && req.method === 'GET') {
+    return json(res, 200, { ok: true, report: salesReport(url.searchParams.get('month') || '') });
   }
 
   if (route === 'seq' && req.method === 'GET') {
@@ -350,7 +400,13 @@ async function serveApi(req, res, url) {
         rec.data.erp = {
           code: String(body.erp.code || '').slice(0, 40),
           id: Number(body.erp.id) || 0,
-          ts: Number(body.erp.ts) || Date.now()
+          ts: Number(body.erp.ts) || Date.now(),
+          /* 业绩表用：业务员 / 产品 / 订单名 / 数量 / 金额 */
+          saleMan: String(body.erp.saleMan || '').slice(0, 20),
+          name: String(body.erp.name || '').slice(0, 60),
+          product: String(body.erp.product || '').slice(0, 30),
+          qty: Number(body.erp.qty) || rec.qty || 0,
+          money: Number(body.erp.money) || rec.total || 0
         };
         writeJson(f, rec);
         return json(res, 200, { ok: true, erp: rec.data.erp });
@@ -495,12 +551,13 @@ async function serveApi(req, res, url) {
           const ps = (await erp.productPapers(DATA, order.productId)).filter(function (p) { return p && p.name && p.suttleId; });
           const gsm = Number(body3.paperGsm) || 0;
           const kw = String(body3.paperKw || '');
-          const has = (n, s) => String(n || '').indexOf(s) >= 0;
-          const pick =
-            ps.filter(function (p) { return kw && has(p.name, kw) && has(p.name, gsm + 'g'); })[0] ||
-            ps.filter(function (p) { return kw && has(p.name, kw) && has(p.paper, kw); })[0] ||
-            ps.filter(function (p) { return has(p.name, gsm + 'g'); })[0] ||
-            ps.filter(function (p) { return p.def === 1; })[0] || ps[0];
+          const gsmOf = n => { const m = String(n || '').match(/(\d+)\s*g/i); return m ? Number(m[1]) : 0; };
+          /* 老系统规则：先按纸种前缀（单淋膜/牛皮/金箔…）缩小范围，再取克重最接近的一档（没有正好的一样） */
+          let pool = ps.filter(function (p) { return kw && String(p.name).indexOf(kw) === 0; });
+          if (!pool.length) pool = ps.filter(function (p) { return kw && (String(p.name).indexOf(kw) >= 0 || String(p.paper || '').indexOf(kw) >= 0); });
+          let pick = null;
+          if (pool.length && gsm > 0) pick = pool.slice().sort(function (x, y) { return Math.abs(gsmOf(x.name) - gsm) - Math.abs(gsmOf(y.name) - gsm); })[0];
+          pick = pick || pool[0] || ps.filter(function (p) { return p.def === 1; })[0] || ps[0];
           if (pick) { order.paperSuttle = pick.name; order.suttleId = pick.suttleId; order.paper = pick.paper || String(pick.name).replace(/\d+g$/, ''); }
         }
         /* 装箱名 + 默认物流/模房 */
@@ -585,6 +642,14 @@ const server = http.createServer(function (req, res) {
     const rel = new URL(url.pathname.slice(STOCK_WEB.length) || '/', 'http://localhost');
     rel.search = url.search;
     serveStatic(req, res, rel, path.join(__dirname, 'stock', 'public'));
+    return;
+  }
+  /* 业务员业绩：独立页面 /sales/ */
+  if (url.pathname === SALES_WEB || url.pathname.indexOf(SALES_WEB + '/') === 0) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { send(res, 405, '不支持的方法'); return; }
+    const rel = new URL(url.pathname.slice(SALES_WEB.length) || '/', 'http://localhost');
+    rel.search = url.search;
+    serveStatic(req, res, rel, path.join(__dirname, 'sales', 'public'));
     return;
   }
 

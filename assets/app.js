@@ -2957,6 +2957,12 @@
       var cm = t2.match(new RegExp('([\\u4e00-\\u9fa5A-Za-z0-9（）()]{2,30}(?:股份有限公司|有限责任公司|有限公司|集团|公司|包装厂|纸杯厂|印刷厂|厂|商行|经营部|工作室))'));
       if (cm) out.customer = cm[1].trim();
     }
+    /* 老系统习惯写法：「9盎司c-80039友晨口腔 5000只」—— 杯型 + 客户编码 + 客户简称
+       没有公司后缀时，把「编码」后面到数量/克重之前的那段当客户，编码保留在客户名里（下单时拆出来拼订单名） */
+    if (!out.customer) {
+      var hm = t.match(/(?:^|[\s，,；;])(\d+(?:\.\d+)?\s*(?:盎司|安士|oz)|欧\s*8\s*(?:盎司)?)\s*((?:[cyel]\s*-?\s*\d{3,6})[^\n\d]{0,20}?(?=\s*(?:\d{3,}\s*(?:只|个|万)|\d{3}\s*(?:克|g)|单层|双层|中空|四色|[\s，,；;]|$)))/i);
+      if (hm) out.customer = hm[2].replace(/\s+/g, '').trim();
+    }
     // 联系人 = 姓名 + 电话（冒号可有可无；没标签时取电话前面紧挨着的 2~4 个汉字）
     var name = grab(/(?:联系人|收货人|对接人|收件人|客户联系人)[：:]?\s*([\u4e00-\u9fa5]{1,4})/) ||
       grab(/([\u4e00-\u9fa5]{2,4})\s*(?:先生|女士|经理)?\s*1[3-9]\d{9}/);
@@ -5245,6 +5251,17 @@
       state.quoteImg = null;
       sync();
     };
+    /* 点缩略图放大看（点任意处 / Esc 关闭） */
+    var view = $('#quoteImgView'), viewer = $('#imgViewer');
+    if (view && viewer) {
+      view.onclick = function () {
+        if (!state.quoteImg || !state.quoteImg.src) return;
+        $('img', viewer).src = state.quoteImg.src;
+        viewer.classList.add('on');
+      };
+      viewer.onclick = function () { viewer.classList.remove('on'); };
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') viewer.classList.remove('on'); });
+    }
     // 在报价页直接 Ctrl+V 粘贴截图
     document.addEventListener('paste', function (e) {
       if (!$('#page-quote').classList.contains('on')) return;
@@ -5509,8 +5526,14 @@
     mask.innerHTML = '<div class="erp-modal">' + html + '</div>';
     document.body.appendChild(mask);
     ERP.mask = mask;
+    /* 只有「按下」和「松开」都在遮罩空白处才关闭：
+       在输入框里拖选文字划出弹窗时，click 会派发到共同祖先 mask 上，以前这样就闪退了 */
+    var downOnMask = false;
+    mask.addEventListener('mousedown', function (e) { downOnMask = e.target === mask; });
     mask.addEventListener('click', function (e) {
-      if (e.target === mask || e.target.closest('[data-erp-close]')) erpClose();
+      if (e.target.closest('[data-erp-close]')) { erpClose(); return; }
+      if (e.target === mask && downOnMask) erpClose();
+      downOnMask = false;
     });
     return mask;
   }
@@ -5551,10 +5574,72 @@
     });
   }
 
+  /* ---------- 下单 ERP：订单名 / 版面说明 / 纸种，都按老系统手工单的格式 ----------
+   * 老系统单样例：name "9盎司c-80039友晨口腔" / product "9盎司" / paper "单淋膜" / suttle "单淋膜268g"
+   *              mainOrderInfo "四色;正印;印刷要求(按图印刷,);" / color "4||四色" / printSided "1||单面"
+   * 广告杯不管多少克重都用「单淋膜」纸种，克重取 ERP 纸种库里最接近的一档 */
+
+  /* ERP 纸种名前缀：报价系统的材质 → 老系统纸种（口杯纸=单淋膜） */
+  var ERP_PAPER_KW = { cupstock: '单淋膜', white: '白卡', gold: '金箔', silver: '银箔', foil: '铝箔', corr: '瓦楞', kraft: '牛皮', coated: '涂布' };
+  /* 这张单用的材质（取第一层纸的 base；双层看内层） */
+  function erpPaperBase(q) {
+    var txt = String(q.paper || '');
+    var m = txt.match(/data-base="([^"]+)"/);
+    if (m) return m[1];
+    if (/牛皮|牛卡/.test(txt)) return 'kraft';
+    if (/金箔/.test(txt)) return 'gold';
+    if (/银箔/.test(txt)) return 'silver';
+    if (/铝箔/.test(txt)) return 'foil';
+    if (/涂布/.test(txt)) return 'coated';
+    if (/白卡/.test(txt)) return 'white';
+    if (/瓦楞/.test(txt)) return 'corr';
+    return 'cupstock';
+  }
+  /* ERP 产品名（老系统产品列就写「9盎司」「16中空」「欧8中空」） */
+  function erpProductName(oz, structName, specName) {
+    var sn = structName || '';
+    if (/外贴/.test(sn)) return /欧\s*8/.test(specName || '') ? '欧8外贴' : (oz + '外贴');
+    if (/欧\s*8/.test(specName || '')) return /双|中空/.test(sn) ? '欧8中空' : '欧8单层';
+    return /双|中空|瓦楞/.test(sn) ? (oz + '中空') : (oz + '盎司');
+  }
+  /* 订单名：杯型 + 编码 + 客户简称，如「9盎司c-80039友晨口腔」
+   * 编码：客户名里的 C-80039 / Y-1234 / E-1193（大小写不论）；没有就不写
+   * 客户简称：去掉「有限公司/股份有限公司/有限责任公司/公司/店/厂」和括号内容，最多 14 字 */
+  function erpOrderName(q) {
+    var cust = String(q.customer || '').trim();
+    var code = (cust.match(/[cyel]\s*-?\s*\d{3,6}/i) || [])[0] || '';
+    code = code.replace(/\s+/g, '').toLowerCase().replace(/^([a-z])\s*-?/, '$1-');
+    var short = cust
+      .replace(/[（(][^）)]*[）)]/g, '')
+      .replace(/(股份有限公司|有限责任公司|有限公司|集团公司|公司|工作室|经营部|商行|店|厂)$/g, '')
+      .replace(/[cyel]\s*-?\s*\d{3,6}/i, '')
+      .replace(/^[\s,，、:：-]+|[\s,，、]+$/g, '')
+      .trim();
+    if (short.length > 14) short = short.slice(0, 14);
+    var head = erpProductName(num(q.spec && q.spec.oz) || 0, q.struct, q.spec && q.spec.name);
+    return (head + code + short).slice(0, 60);
+  }
+  /* 版面说明（老系统 mainOrderInfo）：四色;正印;印刷要求(按图印刷,); 工艺夹在中间 */
+  function erpLayoutText(q) {
+    var parts = ['四色'];
+    (q.crafts || []).forEach(function (c) { if (c) parts.push(c); });
+    parts.push('正印', '印刷要求(按图印刷,)');
+    return parts.join(';') + ';';
+  }
+  /* 在 ERP 纸种库里挑：同前缀 + 克重最接近的一档（没有完全相同的克重就取最近的，和老系统一样） */
+  function erpPickPaper(ps, kw, gsm) {
+    var same = ps.filter(function (p) { return kw && String(p.name).indexOf(kw) === 0; });
+    if (!same.length) same = ps.filter(function (p) { return kw && String(p.name).indexOf(kw) >= 0; });
+    if (!same.length) return ps.filter(function (p) { return p.def === 1; })[0] || ps[0];
+    if (!(gsm > 0)) return same[0];
+    var gsmOf = function (p) { var m = String(p.name).match(/(\d+)\s*g/i); return m ? num(m[1]) : 0; };
+    return same.slice().sort(function (x, y) { return Math.abs(gsmOf(x) - gsm) - Math.abs(gsmOf(y) - gsm); })[0];
+  }
   function erpFormUI() {
     var q = state._q || buildQuote();
     var oz = num(q.spec && q.spec.oz) || 0;
-    var prod = erpPickProduct(oz, q.struct, q.spec && q.spec.name);
+    var prodName = erpProductName(oz, q.struct, q.spec && q.spec.name);
+    var prod = ERP.prods.filter(function (p) { return p.name === prodName; })[0] || erpPickProduct(oz, q.struct, q.spec && q.spec.name);
     var freightCharged = (state.freightPay !== 'collect') ? num(q.freight) : 0;
     var d0 = new Date(Date.now() + (num(q.leadDays) || 7) * 86400000);
     var defDate = d0.getFullYear() + '-' + String(d0.getMonth() + 1).padStart(2, '0') + '-' + String(d0.getDate()).padStart(2, '0');
@@ -5563,36 +5648,43 @@
     var shipDefault = shipMap[state.shipping];
     if (shipDefault === undefined) shipDefault = state.shipping && state.shipping !== 'none' ? '创新物流' : '创新物流';
     if (state.shipping === 'none') shipDefault = '';
-    var layout = [q.spec.name, q.struct, q.lining, (q.crafts || []).join('、'), '四色印刷', '印刷要求(按图印刷)']
-      .filter(Boolean).join(';') + ';';
+    var orderName = erpOrderName(q);
+    var layout = erpLayoutText(q);
     var remark = '报价单 ' + (q.no || '') + (state.freightPay === 'collect' ? '；运费到付' : '');
 
     erpModal(
       '<h3>下生产单到印刷 ERP</h3>' +
       '<div class="erp-sum">' + esc(q.spec.name) + '　' + esc(q.struct) + '　' + fq(q.qty) + ' 只 × ¥' + fm(q.price) +
       ' ＝ <b>¥' + fm(q.total) + '</b>' + (freightCharged > 0 ? '（含运费 ¥' + fm(freightCharged) + '）' : '') + '</div>' +
-      /* 产品与纸种自动按报价单匹配（隐藏，不需要人工选） */
-      '<div style="display:none"><select id="erpProd"></select><select id="erpPaper"></select></div>' +
+      '<label>订单名称（杯型 + 编码 + 客户简称，可改）<input id="erpName" value="' + esc(orderName) + '" maxlength="60"></label>' +
+      '<label>产品<select id="erpProd"></select></label>' +
+      '<label>纸种（按材质自动挑，克重取 ERP 里最接近的一档）<select id="erpPaper"></select></label>' +
       '<label>装箱<select id="erpPk"></select></label>' +
       '<label id="erpPackRow" style="display:none">包装要求（定制内容，写进 ERP 包装要求）<input id="erpPack" placeholder="如：定制彩盒 / 装茶不用包装"></label>' +
       '<label>客户（报价单自动带过去，ERP 没有同名会自动建档）<span class="dim">' + esc(q.customer || '') + '　' + esc(q.contact || '') + '</span></label>' +
       '<label>业务员（选 ERP 系统用户，存进客户档案）<select id="erpSale"><option value="">（不填）</option></select></label>' +
       '<label>交货日期（今天 + 生产周期' + (num(q.leadDays) || 7) + ' 天）<input id="erpDate" type="date" value="' + defDate + '"></label>' +
       '<label>物流公司（按报价单的运费方式自动带出）<input id="erpLogi" value="' + esc(shipDefault) + '"></label>' +
-      '<label>版面 / 工艺说明（进 ERP 的「订单详情」）<textarea id="erpLayout" rows="2">' + esc(layout) + '</textarea></label>' +
+      '<label>版面 / 工艺说明（进 ERP 的「订单详情」，老系统格式）<textarea id="erpLayout" rows="2">' + esc(layout) + '</textarea></label>' +
       '<label>备注<input id="erpRemark" value="' + esc(remark) + '"></label>' +
+      '<label class="erp-imgrow"><input type="checkbox" id="erpDesign" checked' + (state.quoteImg && state.quoteImg.src ? '' : '') + '> 需设计（ERP 订单标记「需设计」，设计稿库里有版面图）</label>' +
       '<div class="erp-foot"><button class="btn" data-erp-close>取消</button><button class="btn primary" id="erpGo">确认下单</button></div>');
 
     var selP = $('#erpProd'), selK = $('#erpPk'), selPa = $('#erpPaper');
     selP.innerHTML = ERP.prods.map(function (p) {
       return '<option value="' + p.id + '"' + (prod && p.id === prod.id ? ' selected' : '') + '>' + esc(p.name) + '</option>';
     }).join('');
+    var paperBase = erpPaperBase(q);
+    var paperKw = ERP_PAPER_KW[paperBase] || '单淋膜';
+    /* 纸的克重从纸张名里取（「口杯纸 850×530 300g」→ 300）；q.cupGram 是单杯克重，不是纸的克重 */
+    var paperGsm = (function () {
+      var m = String(q.paper || '').match(/(\d{3})\s*g/i);
+      return m ? num(m[1]) : 0;
+    })();
     function loadPaper() {
-      var gsm = num(q.cupGram) || 0;
       return api('GET', '/api/erp?w=papers&pid=' + selP.value).then(function (r) {
         var ps = (r.ok && r.list || []).filter(function (p) { return p && p.name && p.suttleId; });
-        var pick = ps.filter(function (p) { return p.name.indexOf(gsm + 'g') >= 0; })[0] ||
-          ps.filter(function (p) { return p.def === 1; })[0] || ps[0];
+        var pick = erpPickPaper(ps, paperKw, paperGsm);
         selPa.innerHTML = ps.map(function (p) {
           return '<option value="' + p.suttleId + '"' + (pick && p.suttleId === pick.suttleId ? ' selected' : '') +
             ' data-name="' + esc(p.name) + '" data-paper="' + esc(p.paper || '') + '">' + esc(p.name) + '</option>';
@@ -5621,8 +5713,6 @@
     selK.onchange = syncPackRow;
     selP.onchange = function () { selK.innerHTML = '<option>加载中…</option>'; selPa.innerHTML = '<option>加载中…</option>'; loadPk(); loadPaper(); };
 
-    /* 客户名称/联系人直接取报价单，ERP 确认框不再输入 */
-
     /* 业务员下拉：ERP 系统用户名单 */
     api('GET', '/api/erp?w=saleman').then(function (r) {
       var sel = $('#erpSale');
@@ -5645,29 +5735,25 @@
       if (!per) { toast('装箱规格没取到'); return; }
       var count = Math.ceil(q.qty / per);
       var packSelVal = selK.value === 'custom' ? opt.value : selK.value;
+      var prodText = selP.options[selP.selectedIndex].text;
+      var paOpt = selPa.options[selPa.selectedIndex];
+      var needDesign = !!( $('#erpDesign') && $('#erpDesign').checked );
       var btn = $('#erpGo');
       btn.disabled = true; btn.textContent = '正在下单…';
       var order = {
-        name: ((q.no ? q.no + ' ' : '') + q.spec.name).slice(0, 60),
-        productId: num(selP.value), product: selP.options[selP.selectedIndex].text,
-        productSize: selP.options[selP.selectedIndex].text + '||' + selP.options[selP.selectedIndex].text,
+        name: ($('#erpName') && $('#erpName').value.trim()) || orderName,
+        productId: num(selP.value), product: prodText,
+        productSize: prodText + '||' + prodText,
         color: '4||四色', printSided: '1||单面',
         orderQty: q.qty, unitPrice: q.price, productMoney: q.amount, orderMoney: q.total,
         sendFee: 0, trueSendFee: freightCharged, deliverTime: $('#erpDate').value,
         remark: $('#erpRemark').value.trim(), paperRemark: '', mainOrderInfo: $('#erpLayout').value.trim(),
+        designFlag: needDesign ? 1 : 0,
         operate: 2, orderStatus: 0, origin: '线下渠道', autoLayoutFlag: 0,
         planVoList: [{ packageType: 0, packageId: num(packSelVal), count: count, num: per }]
       };
-      /* 纸种关键词与工艺名，给服务端去 ERP 字典里匹配（材质名→ERP 纸种名前缀） */
-      var paperTxt = String(q.paper || '');
-      var kwMap = { '白卡纸': '白卡', '金箔纸': '金箔', '银箔纸': '银箔', '铝箔纸': '铝箔', '牛皮纸': '牛皮', '涂布纸': '涂布', '纸杯纸': '口杯' };
-      var paperKw = /双淋膜/.test(paperTxt) ? '双淋膜' : /单淋膜/.test(paperTxt) ? '单淋膜' :
-        (function () {
-          for (var k in kwMap) if (paperTxt.indexOf(k) >= 0) return kwMap[k];
-          // 自定义材质（如「竹浆纸」）：ERP 里的纸种名一般不带「纸」字，去掉末尾再匹配
-          var w = paperTxt.trim().split(/\s+/).filter(function (w) { return w !== '内层' && w !== '外层'; })[0] || '';
-          return w.length >= 3 && /纸$/.test(w) ? w.slice(0, -1) : w;
-        })();
+      /* 纸种：确认框里选了就直接用（服务端兜底再按前缀+克重匹配） */
+      var paperSel = paOpt ? { suttleId: num(selPa.value), name: paOpt.getAttribute('data-name'), paperName: paOpt.getAttribute('data-paper') } : null;
       api('POST', '/api/erp', {
         customer: {
           name: cust, contact: String(q.contact || '').trim(),
@@ -5675,13 +5761,13 @@
         },
         order: order,
         crafts: q.crafts || [],
-        paperGsm: num(q.cupGram) || 0,
-        paperKw: paperKw.replace(/g$/i, ''),
+        paperGsm: paperGsm,
+        paperKw: paperKw,
         saleMan: $('#erpSale').value.trim(),
         logistics: $('#erpLogi').value.trim(),
         packInfo: (selK.value === 'custom' && $('#erpPack')) ? $('#erpPack').value.trim() : '',
-        paper: (selPa.value ? { suttleId: num(selPa.value), name: selPa.options[selPa.selectedIndex].getAttribute('data-name'), paperName: selPa.options[selPa.selectedIndex].getAttribute('data-paper') } : null),
-        design: (state.quoteImg && state.quoteImg.src) ? {
+        paper: paperSel,
+        design: (needDesign && state.quoteImg && state.quoteImg.src) ? {
           name: (q.no ? q.no : 'layout') + '-版面图.jpg',
           b64: state.quoteImg.src,
           w: state.quoteImg.w || 0, h: state.quoteImg.h || 0
@@ -5691,7 +5777,7 @@
         toast('已下生产单 ' + r.code);
         erpClose();
         if (VIEW.rec) {
-          VIEW.rec.erp = { code: r.code, id: r.id, ts: Date.now() };
+          VIEW.rec.erp = { code: r.code, id: r.id, ts: Date.now(), name: order.name, saleMan: $('#erpSale').value.trim() || '', product: prodText, qty: q.qty, money: q.total };
           api('POST', '/api/quote', { id: VIEW.rec.id, erp: VIEW.rec.erp });
           renderBanner();
         }

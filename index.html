@@ -30,6 +30,7 @@
     <span class="saved" id="saveState">已保存</span>
     <a class="link crm-link" id="btnCrm" href="/crm/" title="老客户返单提醒、跟进记录（需要登录）">客户跟进</a>
     <a class="link" id="btnStock" href="/stock/" title="开料纸库存：按张记，下单自动扣纸，缺纸一键生成补货清单">纸库存</a>
+    <a class="link" id="btnSales" href="/sales/" title="业务员业绩：按下单ERP的生产单统计">业绩表</a>
     <button class="link" id="btnReset">重置</button>
   </div>
 </header>
@@ -161,8 +162,8 @@
         <div class="box-head"><h2>文字识别</h2><span class="dim">粘贴客户需求</span></div>
         <div class="box-body">
           <div class="ocr-row">
-            <div class="qimg" id="quoteImgBox" style="display:none" title="版面图：会显示在报价单和合同里">
-              <img id="quoteImgView" alt="版面图">
+            <div class="qimg" id="quoteImgBox" style="display:none" title="版面图：会显示在报价单和合同里（点图片可放大看）">
+              <img id="quoteImgView" alt="版面图" style="cursor:zoom-in">
               <button class="qimg-x" id="btnQuoteImgDel" title="移除版面图">×</button>
             </div>
             <textarea id="ocrText" class="ta" placeholder="例：10万只 9盎司广告杯，268克，双层，内层268外层248，烫金加压纹，牛皮纸外层"></textarea>
@@ -551,6 +552,9 @@
 </main>
 
 <div id="toast"></div>
+
+<!-- 版面图放大查看（点任意处关闭） -->
+<div id="imgViewer" class="img-viewer" title="点任意处关闭"><img alt="版面图放大"></div>
 
 <!-- 添加杯型弹窗 -->
 <!-- 客户信息：弹窗（含文字识别） -->
