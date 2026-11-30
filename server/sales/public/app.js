@@ -100,7 +100,6 @@ async function load() {
     const line = '【业绩】' + rangeName2 + ' ' + row.saleMan + '：' + row.orders + ' 单 · ' + fq(row.qty) + ' 只 · ¥' + fm(row.money) + (pct ? '（占比 ' + pct.toFixed(1) + '%）' : '');
     return '<div class="rank-item' + cls + '" data-copy="' + esc(line) + '">' +
       '<div class="rank-head"><div class="rank-no">' + (i + 1) + '</div>' +
-      '<div class="avatar">' + esc((row.saleMan || '?').trim().charAt(0) || '?') + '</div>' +
       '<div class="rank-who"><div class="rank-name">' + esc(row.saleMan) + '</div><div class="rank-sub">' + row.orders + ' 单 · ' + fq(row.qty) + ' 只</div></div>' +
       '<div class="rank-money"><b>¥' + fm(row.money) + '</b></div>' +
       '<button class="rank-copy" title="复制这位业务员的业绩" data-copy-btn>复制</button></div>' +
