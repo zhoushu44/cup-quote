@@ -5537,14 +5537,23 @@
     return hit || ERP.prods[0] || null;
   }
 
-  /* 选每箱装多少：优先选能整除且箱数适中的 */
+  /* 选每箱装多少（按老系统业务员习惯）：
+     能整除就取最大档（10000只→5000装×2、1000只→1000装×1）；
+     整除档箱数太多（>5）且有更大档 ≤2 箱能装下 → 用大档（7500只→5000装×2，不是500装×15）；
+     整除不了就取「最小的能装下」那档（300只→500装×1、1750只→2000装×1）；「定制包装箱」只在手选时用 */
   function erpPickPk(qty) {
-    var ok = ERP.pk.filter(function (p) { return p.per > 0 && qty % p.per === 0 && p.name.indexOf('定制') < 0; });
-    var pool = ok.length ? ok : ERP.pk.filter(function (p) { return p.name.indexOf('定制') < 0; });
-    if (!pool.length) pool = ERP.pk;
+    var normal = ERP.pk.filter(function (p) { return p.per > 0 && p.name.indexOf('定制') < 0; });
+    var pool = normal.length ? normal : ERP.pk;
     pool = pool.slice().sort(function (a, b) { return b.per - a.per; });
-    for (var i = 0; i < pool.length; i++) { var c = Math.ceil(qty / pool[i].per); if (c >= 5 && c <= 60) return pool[i]; }
-    return pool[pool.length - 1] || null;
+    var pick = null;
+    for (var i = 0; i < pool.length; i++) if (qty % pool[i].per === 0) { pick = pool[i]; break; }
+    if (pick && qty / pick.per > 5) {
+      for (var k = 0; k < pool.length; k++) if (pool[k].per > pick.per && Math.ceil(qty / pool[k].per) <= 2) { pick = pool[k]; break; }
+    }
+    if (pick) return pick;
+    var asc = pool.slice().reverse();
+    for (var j = 0; j < asc.length; j++) if (asc[j].per >= qty) return asc[j];
+    return asc[0] || null;
   }
 
   function erpModal(html) {
