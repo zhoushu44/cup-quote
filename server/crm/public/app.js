@@ -267,7 +267,9 @@ async function loadList(v, pageNum) {
   box.querySelector('[data-act=next]').disabled = pageNum >= last;
 }
 
-/* 复制名单：当前筛选条件下的客户（最多 500 个），按业务员分组生成一段文字，直接粘微信 */
+/* 复制名单：先弹窗勾选要发的客户（默认全选），确认后按业务员分组生成文字 */
+let copyCtx = { view: 'daily', rows: [], title: '' };
+
 async function copyList(v) {
   const btn = $('.filters[data-view=' + v + '] [data-act=copy]');
   btn.disabled = true;
@@ -275,29 +277,67 @@ async function copyList(v) {
   btn.disabled = false;
   if (!r.ok) return;
   if (!r.rows.length) return toast('没有可复制的客户');
+  copyCtx = { view: v, rows: r.rows, title: v === 'daily' ? '今日返单提醒' : v === 'sleep' ? '沉睡客户唤醒' : '客户名单' };
+  /* 弹窗：按业务员分组的勾选列表，默认全选 */
   const groups = {};
   r.rows.forEach(x => { const k = x.saleMan || '（未分配）'; (groups[k] = groups[k] || []).push(x); });
-  const title = v === 'daily' ? '今日返单提醒' : v === 'sleep' ? '沉睡客户唤醒' : '客户名单';
+  const order = overview ? overview.sales.map(s => s.saleMan) : Object.keys(groups);
+  let html = '';
+  order.concat(Object.keys(groups).filter(k => !order.includes(k))).forEach(name => {
+    const g = groups[name];
+    if (!g) return;
+    html += '<tr class="grp"><td colspan="5"><b>' + esc(name) + '</b>（' + g.length + ' 个）</td></tr>';
+    g.forEach(x => {
+      html += '<tr><td><input type="checkbox" data-copy="' + x.id + '" checked></td>' +
+        '<td>' + (x.key ? '★ ' : '') + esc(x.name) + (x.mobile ? '<div class="dim" style="font-size:12px">' + esc(x.mobile) + '</div>' : '') + '</td>' +
+        '<td class="dim">' + esc(name) + '</td>' +
+        '<td>' + statusText(x) + '</td>' +
+        '<td class="num dim">' + x.n12 + ' 单 · ' + yuan(x.money12) + '</td></tr>';
+    });
+  });
+  $('#copyModal [data-t=copylist] tbody').innerHTML = html;
+  $('#copyModal').classList.add('on');
+  updateCopyCount();
+  /* 勾选变化时更新计数 */
+  $('#copyModal [data-t=copylist]').onchange = updateCopyCount;
+}
+function pickedCopyRows() {
+  return $('#copyModal input[data-copy]:checked').map(c => copyCtx.rows.filter(x => x.id === Number(c.dataset.copy) || x.id === c.dataset.copy)[0]).filter(Boolean);
+}
+function updateCopyCount() {
+  $('#copyCount').textContent = '已选 ' + pickedCopyRows().length + ' / ' + copyCtx.rows.length + ' 个';
+}
+$('#copyAll').onclick = () => { $('#copyModal input[data-copy]').forEach(c => c.checked = true); updateCopyCount(); };
+$('#copyNone').onclick = () => { $('#copyModal input[data-copy]').forEach(c => c.checked = false); updateCopyCount(); };
+$('#copyFlip').onclick = () => { $('#copyModal input[data-copy]').forEach(c => c.checked = !c.checked); updateCopyCount(); };
+$('#copyClose').onclick = () => $('#copyModal').classList.remove('on');
+$('#copyCancel').onclick = () => $('#copyModal').classList.remove('on');
+$('#copyModal').addEventListener('mousedown', e => { if (e.target.id === 'copyModal') $('#copyModal').classList.remove('on'); });
+$('#copyOk').onclick = async () => {
+  const picked = pickedCopyRows();
+  if (!picked.length) return toast('先勾选要发的客户');
+  const groups = {};
+  picked.forEach(x => { const k = x.saleMan || '（未分配）'; (groups[k] = groups[k] || []).push(x); });
   const order = overview ? overview.sales.map(s => s.saleMan) : Object.keys(groups);
   let out = '';
   order.concat(Object.keys(groups).filter(k => !order.includes(k))).forEach(name => {
     const g = groups[name];
     if (!g) return;
-    out += (out ? '\n\n' : '') + '【' + title + ' ' + today() + '】' + name + '（' + g.length + ' 个）\n';
+    out += (out ? '\n\n' : '') + '【' + copyCtx.title + ' ' + today() + '】' + name + '（' + g.length + ' 个）\n';
     g.forEach((x, i) => {
       const f = x.follow && x.follow.last ? '（上次跟进 ' + fmtTs(x.follow.last) + '：' + (RESULT[x.follow.result] ? RESULT[x.follow.result].short : x.follow.result) + '）' : '';
       out += (i + 1) + '. ' + (x.key ? '★' : '') + x.name + (x.mobile ? '（' + x.mobile + '）' : '') + '｜' + statusText(x) + (x.cycle ? '（往常约' + x.cycle + '天一单）' : '') + f +
         '｜近12月 ' + x.n12 + '单 ' + yuan(x.money12) + '元｜常买：' + ((x.topProds || []).join('、') || '—') + '\n';
     });
   });
-  if (r.total > r.rows.length) out += '\n（共 ' + r.total + ' 个，只列了前 ' + r.rows.length + ' 个；可按业务员筛选后分别复制）';
   try { await navigator.clipboard.writeText(out); }
   catch (e) {
     const ta = document.createElement('textarea'); ta.value = out; document.body.appendChild(ta); ta.select();
     document.execCommand('copy'); ta.remove();
   }
-  toast('已复制 ' + r.rows.length + ' 个客户，可以粘到微信了');
-}
+  $('#copyModal').classList.remove('on');
+  toast('已复制 ' + picked.length + ' 个客户，可以粘到微信了');
+};
 
 /* ---------------- 客户详情与跟进 ---------------- */
 async function openCustomer(id) {

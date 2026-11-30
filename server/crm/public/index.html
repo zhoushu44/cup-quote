@@ -238,3 +238,26 @@
 <script src="app.js"></script>
 </body>
 </html>
+
+<!-- 复制名单：先勾选要发的客户 -->
+<div class="modal-mask" id="copyModal">
+  <div class="modal" style="width:min(680px,94vw)">
+    <div class="modal-head">
+      <h3>复制名单给业务员</h3>
+      <button class="modal-x" id="copyClose">×</button>
+    </div>
+    <div class="modal-body" style="max-height:60vh;overflow:auto">
+      <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <button class="btn sm" id="copyAll">全选</button>
+        <button class="btn sm" id="copyNone">全不选</button>
+        <button class="btn sm" id="copyFlip">反选</button>
+        <span class="dim" id="copyCount" style="align-self:center">已选 0 个</span>
+      </div>
+      <table data-t="copylist"><thead><tr><th style="width:34px"></th><th>客户</th><th>业务员</th><th>状态</th><th class="num">近12月</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-ghost" id="copyCancel">取消</button>
+      <button class="btn" id="copyOk">复制所选</button>
+    </div>
+  </div>
+</div>
