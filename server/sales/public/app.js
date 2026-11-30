@@ -89,19 +89,23 @@ async function load() {
 
   /* 排行 */
   const maxMoney = top ? Math.max(top.money, 1) : 1;
+  const rangeName2 = curMonth ? curMonth.replace('-', '年') + '月' : '累计';
   $('#rankList').innerHTML = cur.list.map((row, i) => {
     const pct = t.money > 0 ? (row.money / t.money * 100) : 0;
     const fill = maxMoney > 0 ? Math.max(2, row.money / maxMoney * 100) : 0;
     const prods = Object.keys(row.products).sort((a, b) => row.products[b] - row.products[a]);
     const chips = prods.slice(0, 3).map(p => '<span class="tag">' + esc(p) + ' ' + fw(row.products[p]) + '只</span>').join('') + (prods.length > 3 ? '<span class="dim">+' + (prods.length - 3) + '</span>' : '');
     const cls = i === 0 ? ' top1' : i === 1 ? ' top2' : i === 2 ? ' top3' : '';
-    return '<div class="rank-item' + cls + '">' +
+    /* 复制用的一行业绩 */
+    const line = '【业绩】' + rangeName2 + ' ' + row.saleMan + '：' + row.orders + ' 单 · ' + fq(row.qty) + ' 只 · ¥' + fm(row.money) + (pct ? '（占比 ' + pct.toFixed(1) + '%）' : '');
+    return '<div class="rank-item' + cls + '" data-copy="' + esc(line) + '">' +
       '<div class="rank-head"><div class="rank-no">' + (i + 1) + '</div>' +
       '<div class="avatar">' + esc((row.saleMan || '?').trim().charAt(0) || '?') + '</div>' +
-      '<div><div class="rank-name">' + esc(row.saleMan) + '</div><div class="rank-sub">' + row.orders + ' 单 · ' + fq(row.qty) + ' 只 · 占比 ' + pct.toFixed(1) + '%</div></div>' +
-      '<div class="rank-money"><b>¥' + fm(row.money) + '</b><small>业绩金额</small></div></div>' +
+      '<div class="rank-who"><div class="rank-name">' + esc(row.saleMan) + '</div><div class="rank-sub">' + row.orders + ' 单 · ' + fq(row.qty) + ' 只</div></div>' +
+      '<div class="rank-money"><b>¥' + fm(row.money) + '</b></div>' +
+      '<button class="rank-copy" title="复制这位业务员的业绩" data-copy-btn>复制</button></div>' +
       '<div class="bar-track"><div class="bar-fill" style="width:' + fill.toFixed(1) + '%"></div></div>' +
-      '<div class="rank-stats"><span>单数 <b>' + row.orders + '</b></span><span>只数 <b>' + fq(row.qty) + '</b></span><span>均价 <b>¥' + fm(row.orders ? row.money / row.orders : 0) + '</b>/单</span></div>' +
+      '<div class="rank-stats"><span>单数 <b>' + row.orders + '</b></span><span>只数 <b>' + fq(row.qty) + '</b></span><span>均价 <b>¥' + fm(row.orders ? row.money / row.orders : 0) + '</b>/单</span><span>占比 <b>' + pct.toFixed(1) + '%</b></span></div>' +
       (chips ? '<div class="rank-prods">' + chips + '</div>' : '') +
       '</div>';
   }).join('') || '<div class="empty">' + (curSrc === 'erp' ? '还没从 ERP 同步过，点右上角「同步 ERP」' : '还没有下过生产单。报价单点「下单ERP」成功后会自动记进来。') + '</div>';
@@ -133,6 +137,15 @@ function renderDetail(q) {
     '<td class="num money">¥' + fm(d.money) + '</td><td class="dim">' + esc(d.customer) + '</td><td class="dim">' + esc(d.erpCode) + (d.no ? '<br><span class="code">' + esc(d.no) + '</span>' : '') + '</td></tr>'
   ).join('') || '<tr><td colspan="8" class="empty">没有明细</td></tr>';
 }
+
+/* 排行卡片上的「复制」：复制这位业务员的业绩一行 */
+$('#rankList').addEventListener('click', e => {
+  const btn = e.target.closest('[data-copy-btn]');
+  if (!btn) return;
+  const card = btn.closest('.rank-item');
+  if (!card) return;
+  copyText(card.dataset.copy, '已复制 ' + (card.querySelector('.rank-name') || {}).textContent + ' 的业绩');
+});
 
 /* 切换 */
 $$('#segSrc button').forEach(b => b.addEventListener('click', () => { if (curSrc !== b.dataset.src) { curSrc = b.dataset.src; if (curSrc === 'erp' && !curMonth) curMonth = ymNow(); load(); } }));
