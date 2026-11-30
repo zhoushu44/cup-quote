@@ -41,7 +41,7 @@
     plateAmort: false,
     urgent: false,
     quoteTier: 1,            // 对客户展示哪一档：0 经销商 / 1 公司 / 2 个人
-    quote: { customer: '', contact: '', date: today(), freight: 0, other: 0, buyerTaxNo: '', buyerAddr: '' },
+    quote: { customer: '', contact: '', date: today(), freight: 0, other: 0, buyerTaxNo: '', buyerAddr: '', designName: '' },
     invoice: 'none',
     shipping: 'none',
     freightPay: 'prepaid',
@@ -2896,6 +2896,18 @@
     };
   }
   /* 识别：一次识别，直接套用到报价（结果在「工艺 · 配置调整」里改） */
+  /* 从粘贴的文字里抠「版面名称」：老系统习惯把杯型 + 版号 + 版面名写在一起，如
+   *   「9盎司c-80039友晨口腔 5000只 300克」「欧8中空Y-19285无锡援疆沙棘桂花茶 1万」
+   * 杯型前缀去掉，剩下「c-80039友晨口腔」就是版面名（版号大小写原样保留，下单 ERP 时前面再拼杯型） */
+  function parseDesignName(raw) {
+    var t = String(raw || '').replace(/\u3000/g, ' ').trim();
+    /* 杯型前缀 → 版号（字母-数字） → 版面名（到 数量 / 克重 / 结构 / 工艺 / 备注 关键词为止，允许中间有空格） */
+    var END = '(?=$|[\\s，,；;]*(?:\\d+(?:\\.\\d+)?\\s*(?:万|千|只|个|杯|件|箱)|\\d{3,}\\b|\\d{2,3}\\s*(?:克|g)|单层|双层|中空|牛皮|金箔|银箔|铝箔|四色|外纸杯|内白杯|内铝箔|按样品|装茶|外牛皮|[（(]))';
+    var m = t.match(new RegExp('(?:^|[\\s，,；;])(?:\\d+(?:\\.\\d+)?\\s*(?:盎司|安士|oz)\\s*(?:中空|单层|双层)?|欧\\s*\\d+\\s*(?:盎司)?\\s*(?:中空|单层|双层)?|\\d+中空)\\s*((?:[A-Za-z]\\s*-?\\s*\\d{3,6})[A-Za-z\\u4e00-\\u9fa5\\s]{0,24}?' + END + ')'));
+    if (!m) return '';
+    return m[1].replace(/\s+/g, '').replace(/[（(].*$/, '').trim();
+  }
+
   function applyOcr() {
     var ta = $('#ocrText');
     var raw = ta ? ta.value : '';
@@ -2919,11 +2931,19 @@
       crafts: r.crafts || []
     };
     apply(result, true);
+    /* 版面名称：如「9盎司c-80039友晨口腔」→ 存「c-80039友晨口腔」（下单 ERP 时拼成订单名） */
+    var dn = parseDesignName(raw);
+    if (dn) {
+      state.quote.designName = dn;
+      var dnInp = $('#qDesignName');
+      if (dnInp) dnInp.value = dn;
+      save();
+    }
 
     // 提示 + 高亮配置面板
     var hint = $('#adjustHint');
     if (hint) {
-      var msg = '✓ 已识别' + (r.spec ? '「' + r.spec.name + '」' : '') + (tips.length ? '（' + tips.join('、') + '，请在下方面板补）' : '，可在下面改');
+      var msg = '✓ 已识别' + (r.spec ? '「' + r.spec.name + '」' : '') + (dn ? '，版面「' + dn + '」' : '') + (tips.length ? '（' + tips.join('、') + '，请在下方面板补）' : '，可在下面改');
       hint.textContent = msg;
       hint.style.color = 'var(--ac)';
       setTimeout(function () { hint.textContent = '识别后在这里改'; hint.style.color = ''; }, 4000);
@@ -2934,7 +2954,7 @@
       panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
       setTimeout(function () { panel.classList.remove('flash'); }, 1400);
     }
-    toast(tips.length ? '已套用（' + tips.join('、') + '）' : '已识别并套用到报价');
+    toast(tips.length ? '已套用（' + tips.join('、') + '）' : (dn ? '已识别：' + r.spec.name + ' ' + dn : '已识别并套用到报价'));
   }
 
   /* ---------------- 客户信息弹窗（含文字识别） ---------------- */
@@ -2990,6 +3010,7 @@
     var d = custDraft || {};
     var set = function (sel, v) { var n = $(sel); if (n) n.value = v == null ? '' : v; };
     set('#qCustomer', d.customer || '');
+    set('#qDesignName', d.designName || '');
     set('#qTaxNo', d.taxNo || '');
     set('#qContact', d.contact || '');
     set('#qAddr', d.addr || '');
@@ -3001,6 +3022,7 @@
   function openCustModal() {
     custDraft = {
       customer: state.quote.customer || '',
+      designName: state.quote.designName || '',
       taxNo: state.quote.buyerTaxNo || '',
       contact: state.quote.contact || '',
       addr: state.quote.buyerAddr || '',
@@ -3059,6 +3081,7 @@
   function confirmCust() {
     var d = custDraft || {};
     state.quote.customer = String(d.customer || '').trim();
+    state.quote.designName = String(d.designName || '').trim();
     state.quote.buyerTaxNo = String(d.taxNo || '').trim();
     state.quote.contact = String(d.contact || '').trim();
     state.quote.buyerAddr = String(d.addr || '').trim();
@@ -4850,7 +4873,7 @@
     }
 
     /* 客户信息：弹窗内编辑草稿，点「确定」才写入报价单 */
-    [['#qCustomer', 'customer'], ['#qTaxNo', 'taxNo'], ['#qContact', 'contact'], ['#qAddr', 'addr']].forEach(function (p) {
+    [['#qCustomer', 'customer'], ['#qDesignName', 'designName'], ['#qTaxNo', 'taxNo'], ['#qContact', 'contact'], ['#qAddr', 'addr']].forEach(function (p) {
       var n = $(p[0]);
       if (!n) return;
       n.oninput = function () { if (custDraft) custDraft[p[1]] = this.value; };
@@ -5135,6 +5158,7 @@
     if ($('#custOcrText')) $('#custOcrText').value = state.custOcrText || '';
     if ($('#qCustomer')) $('#qCustomer').value = state.quote.customer || '';
     if ($('#qContact')) $('#qContact').value = state.quote.contact || '';
+    if ($('#qDesignName')) $('#qDesignName').value = state.quote.designName || '';
     if ($('#qTaxNo')) $('#qTaxNo').value = state.quote.buyerTaxNo || '';
     if ($('#qAddr')) $('#qAddr').value = state.quote.buyerAddr || '';
     if ($('#qDate')) $('#qDate').value = state.quote.date || today();
@@ -5602,22 +5626,28 @@
     if (/欧\s*8/.test(specName || '')) return /双|中空/.test(sn) ? '欧8中空' : '欧8单层';
     return /双|中空|瓦楞/.test(sn) ? (oz + '中空') : (oz + '盎司');
   }
-  /* 订单名：杯型 + 编码 + 客户简称，如「9盎司c-80039友晨口腔」
-   * 编码：客户名里的 C-80039 / Y-1234 / E-1193（大小写不论）；没有就不写
-   * 客户简称：去掉「有限公司/股份有限公司/有限责任公司/公司/店/厂」和括号内容，最多 14 字 */
+  /* 订单名的杯型前缀，按老系统习惯写法：单层「9盎司」、中空写全「14盎司中空」「欧8中空」 */
+  function erpNameHead(oz, structName, specName) {
+    var sn = structName || '';
+    var eu = /欧\s*8/.test(specName || '') || /欧\s*(\d+)/.test(String(specName || '')) && (function (m) { return oz === num(m && m[1]); })(String(specName || '').match(/欧\s*(\d+)/));
+    var euN = (String(specName || '').match(/欧\s*(\d+)/) || [])[1];
+    if (/外贴/.test(sn)) return euN ? ('欧' + euN + '外贴') : (oz + '外贴');
+    if (euN) return /双|中空/.test(sn) ? ('欧' + euN + '中空') : ('欧' + euN + '单层');
+    return /双|中空/.test(sn) ? (oz + '盎司中空') : (oz + '盎司');
+  }
+  /* 订单名 = 杯型前缀 + 版面名称（如「9盎司c-80039友晨口腔」）。
+   * 版面名称是业务员给这个版起的（版号 + 名字），文字识别会自动带出，也可在客户信息里改；
+   * 没填版面名时回退用客户公司简称（去掉有限公司等后缀） */
   function erpOrderName(q) {
-    var cust = String(q.customer || '').trim();
-    var code = (cust.match(/[cyel]\s*-?\s*\d{3,6}/i) || [])[0] || '';
-    code = code.replace(/\s+/g, '').toLowerCase().replace(/^([a-z])\s*-?/, '$1-');
-    var short = cust
+    var head = erpNameHead(num(q.spec && q.spec.oz) || 0, q.struct, q.spec && q.spec.name);
+    var dn = String(q.designName || state.quote.designName || '').replace(/\s+/g, '').trim();
+    if (dn) return (head + dn).slice(0, 60);
+    var cust = String(q.customer || '').trim()
       .replace(/[（(][^）)]*[）)]/g, '')
-      .replace(/(股份有限公司|有限责任公司|有限公司|集团公司|公司|工作室|经营部|商行|店|厂)$/g, '')
-      .replace(/[cyel]\s*-?\s*\d{3,6}/i, '')
-      .replace(/^[\s,，、:：-]+|[\s,，、]+$/g, '')
+      .replace(/(股份有限公司|有限责任公司|有限公司|集团公司|公司|工作室|经营部|商行)$/, '')
       .trim();
-    if (short.length > 14) short = short.slice(0, 14);
-    var head = erpProductName(num(q.spec && q.spec.oz) || 0, q.struct, q.spec && q.spec.name);
-    return (head + code + short).slice(0, 60);
+    if (cust.length > 14) cust = cust.slice(0, 14);
+    return (head + cust).slice(0, 60);
   }
   /* 版面说明（老系统 mainOrderInfo）：四色;正印;印刷要求(按图印刷,); 工艺夹在中间 */
   function erpLayoutText(q) {
