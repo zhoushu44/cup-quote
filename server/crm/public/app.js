@@ -251,7 +251,7 @@ async function loadList(v, pageNum) {
   if (seq !== state[v].seq || !r.ok) return;
   state[v].page = pageNum; state[v].total = r.total;
   box.querySelector('[data-t=list] tbody').innerHTML = r.rows.length ? r.rows.map(x =>
-    '<tr data-id="' + x.id + '"><td>' + (x.key ? '<span class="star" title="重点客户">★</span>' : '') + esc(x.name) + '</td>' +
+    '<tr data-id="' + x.id + '"><td>' + (x.key ? '<span class="star" title="重点客户">★</span>' : '') + esc(x.name) + (x.mobile ? '<div class="dim" style="font-size:12px">' + esc(x.mobile) + '</div>' : '') + '</td>' +
     '<td>' + esc(x.saleMan || '—') + '</td>' +
     '<td><span class="tag ' + STATUS[x.status].cls + '">' + statusText(x) + '</span></td>' +
     '<td class="dim">' + cycleText(x) + '</td>' +
@@ -286,7 +286,7 @@ async function copyList(v) {
     out += (out ? '\n\n' : '') + '【' + title + ' ' + today() + '】' + name + '（' + g.length + ' 个）\n';
     g.forEach((x, i) => {
       const f = x.follow && x.follow.last ? '（上次跟进 ' + fmtTs(x.follow.last) + '：' + (RESULT[x.follow.result] ? RESULT[x.follow.result].short : x.follow.result) + '）' : '';
-      out += (i + 1) + '. ' + (x.key ? '★' : '') + x.name + '｜' + statusText(x) + (x.cycle ? '（往常约' + x.cycle + '天一单）' : '') + f +
+      out += (i + 1) + '. ' + (x.key ? '★' : '') + x.name + (x.mobile ? '（' + x.mobile + '）' : '') + '｜' + statusText(x) + (x.cycle ? '（往常约' + x.cycle + '天一单）' : '') + f +
         '｜近12月 ' + x.n12 + '单 ' + yuan(x.money12) + '元｜常买：' + ((x.topProds || []).join('、') || '—') + '\n';
     });
   });
