@@ -263,6 +263,99 @@ function salesReport(month) {
   return { month: month, list: list, total: total, details: details.slice(0, 500), months: Object.keys(months).sort().reverse() };
 }
 function ymdDash(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function ymdMonth(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+
+/* ---------- 业务员业绩 · 直接从 ERP 拉生产单（含业务员在 ERP 里手工开的单） ----------
+ * 按月存缓存 DATA/sales/erp-YYYY-MM.json，每个缓存记 lastId（该月拉到的最大订单 id）。
+ * 同步某月：有缓存 → 只拉 id > lastId 的新单（翻页从第 1 页起，遇到 id ≤ lastId 就停，几秒钟）；
+ *           没缓存 → 拉整月（翻到这个月之前就停）。
+ * ERP 列表接口不支持按月过滤，只能按 id 倒序翻页 + createTime 过滤。
+ * 作废单（voidFlag=1）不算；业务员为空的归「（未填业务员）」。 */
+const SALES_DIR = path.join(DATA, 'sales');
+const salesCacheFile = month => path.join(SALES_DIR, 'erp-' + month + '.json');
+function readSalesCache(month) {
+  try { return JSON.parse(fs.readFileSync(salesCacheFile(month), 'utf8')); }
+  catch (e) { return null; }
+}
+function writeSalesCache(rep) {
+  try { fs.mkdirSync(SALES_DIR, { recursive: true }); writeJson(salesCacheFile(rep.month), rep); } catch (e) { /* 缓存写不了不影响 */ }
+}
+function salesErpMonths() {
+  const out = [];
+  try {
+    for (const f of fs.readdirSync(SALES_DIR)) {
+      const m = /^erp-(\d{4}-\d{2})\.json$/.exec(f);
+      if (m) out.push(m[1]);
+    }
+  } catch (e) { /* 没缓存目录 */ }
+  return out.sort().reverse();
+}
+/* 把明细列表汇总成报表 */
+function summarizeSales(month, details, extra) {
+  const byMan = {};
+  details.forEach(d => {
+    const r = byMan[d.saleMan] || (byMan[d.saleMan] = { saleMan: d.saleMan, orders: 0, qty: 0, money: 0, products: {} });
+    r.orders++; r.qty += d.qty; r.money += d.money;
+    r.products[d.product] = (r.products[d.product] || 0) + d.qty;
+  });
+  const list = Object.values(byMan).sort((x, y) => y.money - x.money);
+  const t = { orders: 0, qty: 0, money: 0 };
+  list.forEach(r => { t.orders += r.orders; t.qty += r.qty; t.money += r.money; });
+  return Object.assign({ month: month, source: 'erp', list: list, total: t, details: details.sort((x, y) => y.ts - x.ts).slice(0, 3000) }, extra || {});
+}
+const erpTs = x => new Date(String(x.createTime || '').replace(' ', 'T')).getTime();
+const erpRow = x => ({
+  id: Number(x.id) || 0, ts: erpTs(x), date: String(x.createTime || '').slice(0, 10), saleMan: String(x.salMan || '').trim() || '（未填业务员）',
+  no: '', erpCode: x.code || '', name: x.name || '', product: String(x.product || ''),
+  qty: Number(x.orderQty) || 0, money: Number(x.orderMoney) || 0, customer: x.customer || '', void: Number(x.voidFlag) === 1
+});
+/* 拉某个月的 ERP 单（增量：有缓存只拉新的），返回 { added, scanned, fresh } */
+let salesSyncState = null;
+async function salesFromErp(month, onProgress) {
+  const [Y, M] = month.split('-').map(Number);
+  const fromTs = new Date(Y, M - 1, 1).getTime();
+  const untilTs = new Date(Y, M, 1).getTime();
+  const cached = readSalesCache(month);
+  const lastId = cached ? (cached.lastId || 0) : 0;
+  const fresh = !cached;
+  const rows = [];                                   // 这次拉到的新单（含作废，存起来便于以后增量）
+  const fetchPage = pg => erp.api(DATA, '/order/saleorder/list?pageNum=' + pg + '&pageSize=100&orderByColumn=id&isAsc=desc').then(j => j.rows || []);
+  let maxId = lastId, pages = 0;
+  /* 串行翻页：每页按 id 倒序，遇到 id ≤ lastId 或 createTime < 本月 1 号就停 */
+  for (let page = 1; page <= 400; page++) {
+    const batch = await fetchPage(page);
+    pages++;
+    if (onProgress) onProgress({ pages: pages, scanned: rows.length });
+    if (!batch.length) break;
+    let stop = false;
+    for (const x of batch) {
+      const ts = erpTs(x);
+      if (ts < fromTs) { stop = true; break; }                   // 翻到这个月之前了
+      if (ts >= untilTs) continue;                                // 比这个月新的（当月同步时不会出现）
+      if (Number(x.id) <= lastId) { stop = true; break; }          // 增量：拉到上次拉过的了
+      const r = erpRow(x);
+      rows.push(r);
+      if (r.id > maxId) maxId = r.id;
+    }
+    if (stop || batch.length < 100) break;
+  }
+  /* 合并：旧缓存明细（去掉作废的） + 新单（去掉作废的）；按 erpCode 去重防重 */
+  const seen = {};
+  const all = [];
+  ((cached && cached.all) || []).concat(rows).forEach(r => {
+    const k = r.erpCode || String(r.id);
+    if (seen[k]) return;
+    seen[k] = 1;
+    all.push(r);
+  });
+  all.sort((x, y) => x.id - y.id);
+  const live = all.filter(r => !r.void);
+  const rep = summarizeSales(month, live, { syncedAt: Date.now(), scanned: rows.length, added: rows.length, fresh: fresh, lastId: maxId });
+  rep.all = all;                                    // 含作废的全量明细，给下次增量用
+  writeSalesCache(rep);
+  return { added: rows.length, scanned: rows.length, fresh: fresh, pages: pages, rep: summarizeSales(month, live, { syncedAt: rep.syncedAt, months: salesErpMonths() }) };
+}
+
 function send(res, code, body, head) {
   const h = Object.assign({
     'Content-Type': 'application/json; charset=utf-8',
@@ -335,9 +428,17 @@ function serveStatic(req, res, url, base) {
   });
 }
 
+/* 同步进度给页面看的精简版 */
+function syncStateView() {
+  const s = salesSyncState;
+  if (!s) return { done: true, idle: true };
+  return { done: s.done, month: s.month, startedAt: s.startedAt, pages: s.pages, scanned: s.scanned, error: s.error,
+    result: s.done && s.result ? { added: s.result.added, fresh: s.result.fresh, men: s.result.rep.list.length, orders: s.result.rep.total.orders } : null };
+}
+
 /* ---------- 接口 ---------- */
 async function serveApi(req, res, url) {
-  const m = url.pathname.match(/^\/api\/(search|quote|seq|erp|cost|sales)(?:\/([a-z0-9]+))?$/i);
+  const m = url.pathname.match(/^\/api\/(search|quote|seq|erp|cost|sales)(?:\/([a-z0-9-]+))?$/i);
   const route = m && m[1].toLowerCase();
   const arg = m && m[2];
   const jsonHead = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
@@ -346,9 +447,33 @@ async function serveApi(req, res, url) {
     return json(res, 200, { ok: true, list: search(url.searchParams.get('q') || '') });
   }
 
-  /* 业务员业绩：按「下单ERP」成功的报价单统计（rec.data.erp），按月汇总 + 明细 */
+  /* 业务员业绩
+   *   src=local            报价系统里「下单ERP」成功的单（rec.data.erp）
+   *   src=erp&month=YYYY-MM  ERP 该月生产单缓存（没缓存就提示去同步）
+   *   sync-erp?month=YYYY-MM 按月从 ERP 拉（有缓存只拉新的），后台跑，sync-progress 轮询 */
+  if (route === 'sales' && req.method === 'GET' && arg === 'sync-erp') {
+    const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : ymdMonth();
+    if (salesSyncState && !salesSyncState.done) return json(res, 200, { ok: true, async: true, busy: true, month: salesSyncState.month, state: syncStateView() });
+    salesSyncState = { done: false, month: month, startedAt: Date.now(), pages: 0, scanned: 0, error: null };
+    salesFromErp(month, st => Object.assign(salesSyncState, st))
+      .then(r => { salesSyncState.done = true; salesSyncState.result = r; salesSyncState.finishedAt = Date.now(); })
+      .catch(e => { salesSyncState.done = true; salesSyncState.error = e.message || String(e); });
+    return json(res, 200, { ok: true, async: true, month: month, state: syncStateView() });
+  }
+  if (route === 'sales' && req.method === 'GET' && arg === 'sync-progress') {
+    if (!salesSyncState) return json(res, 200, { ok: true, state: { done: true, idle: true } });
+    return json(res, 200, { ok: true, state: syncStateView() });
+  }
   if (route === 'sales' && req.method === 'GET') {
-    return json(res, 200, { ok: true, report: salesReport(url.searchParams.get('month') || '') });
+    const month = url.searchParams.get('month') || '';
+    const src = url.searchParams.get('src') || 'local';
+    if (src === 'erp') {
+      const m = /^\d{4}-\d{2}$/.test(month) ? month : ymdMonth();      // ERP 源必须按月看，默认本月
+      const cached = readSalesCache(m);
+      if (!cached) return json(res, 200, { ok: false, month: m, error: m.replace('-', ' 年 ') + ' 月还没从 ERP 拉过，点「同步 ERP」' });
+      return json(res, 200, { ok: true, report: summarizeSales(m, (cached.all || []).filter(r => !r.void), { syncedAt: cached.syncedAt, months: salesErpMonths() }) });
+    }
+    return json(res, 200, { ok: true, report: salesReport(month) });
   }
 
   if (route === 'seq' && req.method === 'GET') {

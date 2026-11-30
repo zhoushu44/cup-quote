@@ -69,10 +69,17 @@ async function login(DATA) {
   return token;
 }
 
-/* 带 token 的 GET/POST；401（登录过期）时重登一次再试 */
+/* 带 token 的 GET/POST；401（登录过期）时重登一次再试。
+ * 并发请求（业绩同步一次拉多页）时共用一次登录，不要各自去登 */
+let loginP = null;
+async function ensureLogin(DATA) {
+  if (token) return token;
+  if (!loginP) loginP = login(DATA).finally(() => { loginP = null; });
+  return loginP;
+}
 async function api(DATA, p, opt, retried) {
   const c = loadCfg(DATA);
-  if (!token) await login(DATA);
+  await ensureLogin(DATA);
   const o = Object.assign({}, opt || {});
   o.headers = Object.assign({ Authorization: 'Bearer ' + token }, o.headers || {});
   const r = await fetch(c.url + '/prod-api' + p, o);

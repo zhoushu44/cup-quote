@@ -1,20 +1,22 @@
-/* 业务员业绩 · 独立页面（/sales/） */
+/* 业务员业绩 · 独立页面（/sales/）
+ * 数据源两种：erp = ERP 里全部生产单（含业务员在 ERP 手工开的，同步一次缓存 12 个月）
+ *             local = 只统计报价系统里点「下单ERP」成功的单 */
 'use strict';
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fm = x => isFinite(x) ? x.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const fq = x => isFinite(x) ? Math.round(x).toLocaleString('zh-CN') : '—';
-/* 大数简写：1.2万 / 3.5亿 */
 const fw = x => {
   if (!isFinite(x)) return '—';
   if (Math.abs(x) >= 1e8) return (x / 1e8).toFixed(2).replace(/\.?0+$/, '') + '亿';
   if (Math.abs(x) >= 1e4) return (x / 1e4).toFixed(1).replace(/\.0$/, '') + '万';
   return Math.round(x).toLocaleString('zh-CN');
 };
+const fmtTs = ts => ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }).slice(5, 16) : '';
 const ymNow = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
 const ymLast = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
-let cur = null, curMonth = '', details = [];
+let cur = null, curMonth = ymNow(), curSrc = 'erp', details = [];
 
 function toast(m) {
   const t = $('#toast'); t.textContent = m; t.classList.add('on');
@@ -34,6 +36,10 @@ async function copyText(t, okMsg) {
 }
 
 function markSeg() {
+  $$('#segSrc button').forEach(b => b.classList.toggle('on', b.dataset.src === curSrc));
+  const allBtn = $('#segMonth button[data-month=""]');
+  allBtn.textContent = curSrc === 'erp' ? '全部月份' : '全部';
+  allBtn.style.display = curSrc === 'erp' ? 'none' : '';      // ERP 源按月看，没有「全部」
   $$('#segMonth button').forEach(b => {
     const m = b.dataset.month;
     const on = (m === '' && curMonth === '') || (m === 'cur' && curMonth === ymNow()) || (m === 'last' && curMonth === ymLast());
@@ -42,19 +48,25 @@ function markSeg() {
   const sel = $('#selMonth');
   const isOther = curMonth && curMonth !== ymNow() && curMonth !== ymLast();
   sel.classList.toggle('on', isOther);
-  sel.value = isOther ? curMonth : '';
+  if (isOther && sel.value !== curMonth) sel.value = curMonth;
+  if (!isOther) sel.value = '';
 }
 
-async function load(month) {
-  curMonth = month || '';
-  const r = await (await fetch('/api/sales' + (curMonth ? '?month=' + encodeURIComponent(curMonth) : ''), { cache: 'no-store' })).json();
-  if (!r.ok) { toast(r.error || '读取失败'); return; }
+async function load() {
+  const mon = curSrc === 'erp' ? (curMonth || ymNow()) : curMonth;
+  const q = curSrc === 'erp' ? ('src=erp&month=' + encodeURIComponent(mon)) : (mon ? 'month=' + encodeURIComponent(mon) : '');
+  const r = await (await fetch('/api/sales' + (q ? '?' + q : ''), { cache: 'no-store' })).json();
+  if (!r.ok) {
+    cur = null; details = [];
+    $('#rankList').innerHTML = '<div class="empty">' + esc(r.error || '读取失败') + (curSrc === 'erp' && /还没从 ERP 拉过/.test(r.error || '') ? '<br><button class="btn pri" style="margin-top:10px" onclick="document.getElementById(\'btnSync\').click()">同步 ' + esc(curMonth || ymNow()).replace('-', ' 年 ') + ' 月</button>' : '') + '</div>';
+    $('#rangeTip').textContent = '';
+    $('#rangeTip').textContent = '';
+    ['kOrders', 'kQty', 'kMoney', 'kMen'].forEach(id => { $('#' + id).textContent = '—'; });
+    ['kOrdersSub', 'kQtySub', 'kMoneySub', 'kMenSub'].forEach(id => { $('#' + id).textContent = ''; });
+    markSeg();
+    return;
+  }
   cur = r.report; details = cur.details || [];
-
-  /* 月份下拉：只放非本月/上月的其它月份 */
-  const sel = $('#selMonth');
-  sel.innerHTML = '<option value="">更多月份…</option>' + (cur.months || []).filter(m => m !== ymNow() && m !== ymLast())
-    .map(m => '<option value="' + m + '">' + m.replace('-', ' 年 ') + ' 月</option>').join('');
   markSeg();
 
   /* KPI */
@@ -64,12 +76,16 @@ async function load(month) {
   $('#kQty').textContent = fw(t.qty);
   $('#kMoney').textContent = '¥' + fw(t.money);
   $('#kMen').textContent = n;
-  $('#kOrdersSub').textContent = '本月下单成功的生产单';
+  $('#kOrdersSub').textContent = curSrc === 'erp' ? 'ERP 生产单（不含作废）' : '报价系统下单成功的';
   $('#kQtySub').textContent = fq(t.qty) + ' 只';
   $('#kMoneySub').textContent = '¥' + fm(t.money);
   $('#kMenSub').textContent = n ? '人均 ¥' + fm(t.money / n) : '';
   const top = cur.list[0];
-  $('#rangeTip').textContent = curMonth ? ('统计区间：' + curMonth.replace('-', ' 年 ') + ' 月' + (top ? '　·　第一名 ' + top.saleMan + ' ¥' + fm(top.money) : '')) : ('统计区间：全部' + (top ? '　·　第一名 ' + top.saleMan + ' ¥' + fm(top.money) : ''));
+  const rangeName = curMonth ? curMonth.replace('-', ' 年 ') + ' 月' : '全部';
+  let tip = '统计区间：' + rangeName + (top ? '　·　第一名 ' + top.saleMan + ' ¥' + fm(top.money) : '');
+  if (curSrc === 'erp' && cur.syncedAt) tip += '　·　ERP 同步于 ' + fmtTs(cur.syncedAt);
+  $('#rangeTip').textContent = tip;
+  $('#rankTip').textContent = curSrc === 'erp' ? 'ERP 里全部生产单（不含作废）· 金额为订单金额' : '报价系统里「下单ERP」成功的单 · 金额为报价单合计';
 
   /* 排行 */
   const maxMoney = top ? Math.max(top.money, 1) : 1;
@@ -88,7 +104,7 @@ async function load(month) {
       '<div class="rank-stats"><span>单数 <b>' + row.orders + '</b></span><span>只数 <b>' + fq(row.qty) + '</b></span><span>均价 <b>¥' + fm(row.orders ? row.money / row.orders : 0) + '</b>/单</span></div>' +
       (chips ? '<div class="rank-prods">' + chips + '</div>' : '') +
       '</div>';
-  }).join('') || '<div class="empty">还没有下过生产单。报价单点「下单ERP」成功后会自动记进来。</div>';
+  }).join('') || '<div class="empty">' + (curSrc === 'erp' ? '还没从 ERP 同步过，点右上角「同步 ERP」' : '还没有下过生产单。报价单点「下单ERP」成功后会自动记进来。') + '</div>';
 
   /* 产品分布 */
   const prods = {};
@@ -110,21 +126,56 @@ async function load(month) {
 function renderDetail(q) {
   q = String(q || '').trim().toLowerCase();
   const rows = q ? details.filter(d => [d.saleMan, d.customer, d.no, d.erpCode, d.name, d.product, d.date].some(v => String(v || '').toLowerCase().indexOf(q) >= 0)) : details;
-  $('#detailTip').textContent = q ? ('匹配 ' + rows.length + ' 条') : ('最近 ' + details.length + ' 条');
+  $('#detailTip').textContent = q ? ('匹配 ' + rows.length + ' 条') : ('共 ' + details.length + ' 条' + (details.length >= 2000 ? '（只显示最近 2000）' : ''));
   $('#tblDetail tbody').innerHTML = rows.map(d =>
     '<tr><td class="dim">' + d.date + '</td><td><span class="pill man">' + esc(d.saleMan) + '</span></td>' +
     '<td>' + esc(d.name || '—') + '</td><td>' + esc(d.product) + '</td><td class="num">' + fq(d.qty) + '</td>' +
-    '<td class="num money">¥' + fm(d.money) + '</td><td class="dim">' + esc(d.customer) + '</td><td class="dim">' + esc(d.no) + '<br><span class="code">' + esc(d.erpCode) + '</span></td></tr>'
+    '<td class="num money">¥' + fm(d.money) + '</td><td class="dim">' + esc(d.customer) + '</td><td class="dim">' + esc(d.erpCode) + (d.no ? '<br><span class="code">' + esc(d.no) + '</span>' : '') + '</td></tr>'
   ).join('') || '<tr><td colspan="8" class="empty">没有明细</td></tr>';
 }
 
-/* 月份切换 */
+/* 切换 */
+$$('#segSrc button').forEach(b => b.addEventListener('click', () => { if (curSrc !== b.dataset.src) { curSrc = b.dataset.src; if (curSrc === 'erp' && !curMonth) curMonth = ymNow(); load(); } }));
 $$('#segMonth button').forEach(b => b.addEventListener('click', () => {
   const m = b.dataset.month;
-  load(m === 'cur' ? ymNow() : m === 'last' ? ymLast() : '');
+  /* ERP 源按月拉、按月看：不传就是本月；报价系统源可以看全部 */
+  curMonth = m === 'cur' ? ymNow() : m === 'last' ? ymLast() : (curSrc === 'erp' ? ymNow() : '');
+  load();
 }));
-$('#selMonth').addEventListener('change', () => { if ($('#selMonth').value) load($('#selMonth').value); });
+$('#selMonth').addEventListener('change', () => { const v = $('#selMonth').value; if (v) { curMonth = v; load(); } });
 $('#qDetail').addEventListener('input', () => renderDetail($('#qDetail').value));
+
+/* 同步 ERP：只拉当前选中的月份；拉过的月份只拉新单，几秒钟 */
+let pollT = 0;
+async function pollSync() {
+  clearTimeout(pollT);
+  const r = await (await fetch('/api/sales/sync-progress', { cache: 'no-store' })).json();
+  const s = r.state || {};
+  const btn = $('#btnSync');
+  if (!s.done && !s.idle) {
+    btn.disabled = true; btn.textContent = '同步中…';
+    $('#rangeTip').textContent = '正在从 ERP 拉 ' + String(s.month || '').replace('-', ' 年 ') + ' 月的生产单…已翻 ' + (s.pages || 0) + ' 页，新单 ' + (s.scanned || 0) + ' 条';
+    pollT = setTimeout(pollSync, 1500);
+    return;
+  }
+  btn.disabled = false; btn.textContent = '同步 ERP';
+  if (s.error) { toast('同步失败：' + s.error); $('#rangeTip').textContent = ''; return; }
+  if (s.result) {
+    toast('同步完成：' + (s.result.fresh ? '拉了整月 ' : '新增 ') + s.result.added + ' 单，' + s.result.men + ' 位业务员');
+    curMonth = s.month; curSrc = 'erp';
+    load();
+  }
+}
+$('#btnSync').addEventListener('click', async () => {
+  const month = curMonth || ymNow();
+  $('#rangeTip').textContent = '正在从 ERP 拉 ' + month.replace('-', ' 年 ') + ' 月的生产单…';
+  $('#btnSync').disabled = true; $('#btnSync').textContent = '同步中…';
+  try {
+    const r = await (await fetch('/api/sales/sync-erp?month=' + encodeURIComponent(month), { cache: 'no-store' })).json();
+    if (!r.ok) { toast(r.error || '同步失败'); $('#btnSync').disabled = false; $('#btnSync').textContent = '同步 ERP'; return; }
+    pollSync();
+  } catch (e) { toast('同步失败：' + e.message); $('#btnSync').disabled = false; $('#btnSync').textContent = '同步 ERP'; }
+});
 
 $('#btnCopy').addEventListener('click', () => {
   if (!cur) return;
@@ -136,8 +187,8 @@ $('#btnCopy').addEventListener('click', () => {
 
 $('#btnCsv').addEventListener('click', () => {
   if (!details.length) { toast('没有明细'); return; }
-  const head = ['日期', '业务员', '报价单', 'ERP单号', '订单名', '产品', '数量', '金额', '客户'];
-  const rows = details.map(d => [d.date, d.saleMan, d.no, d.erpCode, d.name, d.product, d.qty, d.money, d.customer]
+  const head = ['日期', '业务员', '订单名', '产品', '数量', '金额', '客户', 'ERP单号', '报价单'];
+  const rows = details.map(d => [d.date, d.saleMan, d.name, d.product, d.qty, d.money, d.customer, d.erpCode, d.no]
     .map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(','));
   const blob = new Blob(['\ufeff' + head.join(',') + '\r\n' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
@@ -147,4 +198,4 @@ $('#btnCsv').addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 });
 
-load('');
+load();

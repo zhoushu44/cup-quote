@@ -20,8 +20,8 @@ body { background: var(--bg); color: var(--tx); font: 14px/1.55 "Microsoft YaHei
 .seg button { padding: 6px 12px; border: none; background: transparent; cursor: pointer; font-size: 13px; color: var(--dim); border-right: 1px solid var(--line2); }
 .seg button:last-of-type { border-right: none; }
 .seg button.on { background: #faf3df; color: var(--ac); font-weight: 600; }
-.seg select { padding: 6px 10px; border: none; border-left: 1px solid var(--line2); font-size: 13px; color: var(--tx); background: #fff; cursor: pointer; outline: none; }
-.seg select.on { background: #faf3df; color: var(--ac); font-weight: 600; }
+.seg select, .seg input[type=month] { padding: 6px 10px; border: none; border-left: 1px solid var(--line2); font-size: 13px; color: var(--dim); background: #fff; cursor: pointer; outline: none; font-family: inherit; }
+.seg select.on, .seg input[type=month].on { background: #faf3df; color: var(--ac); font-weight: 600; }
 
 .btn { padding: 6px 14px; border: 1px solid var(--line); background: var(--card); border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--tx); transition: .15s; }
 .btn:hover { border-color: var(--ac); color: var(--ac); background: #fffdf7; }

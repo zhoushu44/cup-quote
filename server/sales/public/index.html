@@ -11,12 +11,17 @@
   <div class="logo"><span class="logo-dot"></span>业绩表</div>
   <a class="back-link" href="/" title="回到纸杯报价">‹ 返回报价</a>
   <div class="bar-right">
-    <div class="seg" id="segMonth">
-      <button data-month="" class="on">全部</button>
-      <button data-month="cur">本月</button>
-      <button data-month="last">上月</button>
-      <select id="selMonth" title="选其它月份"><option value="">更多月份…</option></select>
+    <div class="seg" id="segSrc">
+      <button data-src="erp" class="on" title="ERP 里全部生产单（含业务员直接在 ERP 开的单）">ERP 全部单</button>
+      <button data-src="local" title="只统计报价系统里点「下单ERP」成功的单">报价系统下的</button>
     </div>
+    <div class="seg" id="segMonth">
+      <button data-month="" style="display:none">全部</button>
+      <button data-month="cur" class="on">本月</button>
+      <button data-month="last">上月</button>
+      <input type="month" id="selMonth" min="2024-01" title="选任意月份（没拉过的点「同步 ERP」拉一次）">
+    </div>
+    <button class="btn pri" id="btnSync" title="从 ERP 拉当前选中月份的生产单；拉过的月份只拉新单">同步 ERP</button>
     <button class="btn" id="btnCopy">复制汇总</button>
     <button class="btn" id="btnCsv">导出明细</button>
   </div>
@@ -34,7 +39,7 @@
 
   <!-- 排行 -->
   <section class="card rank">
-    <h3>业绩排行 <span class="dim">按报价单「下单ERP」成功的生产单统计 · 金额为报价单合计</span></h3>
+    <h3>业绩排行 <span class="dim" id="rankTip">ERP 里全部生产单（不含作废）· 金额为订单金额</span></h3>
     <div id="rankList" class="rank-list"></div>
   </section>
 
