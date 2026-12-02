@@ -4831,7 +4831,6 @@
   function syncCore(swapped) {
     ['#specSelect', '#specSelect2'].forEach(function (s) { var n = $(s); if (n) n.value = state.specId; });
     var qts = $('#quoteTierSel'); if (qts) qts.value = String(state.quoteTier);
-    var qts = $('#quoteTierSel'); if (qts) qts.value = String(state.quoteTier);
     ['#qtyInput', '#qtyInput2'].forEach(function (s) { var n = $(s); if (n) n.value = state.qty; });
     renderSpecLine();
     renderStruct();
