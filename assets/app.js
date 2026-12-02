@@ -750,9 +750,11 @@
         gross: (price - cost * (1 + tr)) * state.qty
       };
     });
-    /* 最后一行「自定义」：业务员自己输单价（不填就按成本价占位） */
+    /* 最后一行「自定义」：业务员自己输单价（不填就按成本价占位）
+     * 毛利率自动算：毛利率 = (单价 − 含税成本) ÷ 单价，与内置档位同口径 */
     var cp = num(state.customPrice);
-    rows.push({ name: '自定义', margin: null, custom: true, cost: cost, price: cp, amount: cp * state.qty + urgentFee, urgentFee: urgentFee,
+    var customMargin = cp > 0 ? (cp - cost * (1 + tr)) / cp : null;
+    rows.push({ name: '自定义', margin: customMargin, custom: true, cost: cost, price: cp, amount: cp * state.qty + urgentFee, urgentFee: urgentFee,
       gross: (cp - cost * (1 + tr)) * state.qty });
     return rows;
   }
@@ -1089,9 +1091,14 @@
       var tr = document.createElement('tr');
       if (i === state.quoteTier) tr.className = 'sel';
       if (r.custom) {
+        var mgTxt, mgColor = '';
+        if (r.price > 0 && r.margin != null) {
+          mgTxt = (r.margin * 100).toFixed(1);
+          mgColor = r.margin <= 0 ? 'style="color:#c0392b;font-weight:700"' : (r.margin < 0.05 ? 'style="color:#b45309;font-weight:600"' : 'style="color:var(--green,#1d7a4f);font-weight:600"');
+        } else mgTxt = '—';
         tr.innerHTML =
           '<td>' + r.name + (i === state.quoteTier ? '<span class="tag">对客</span>' : '') + '<span class="dim" style="margin-left:4px">自己填单价</span></td>' +
-          '<td class="r dim">—</td>' +
+          '<td class="r"><span ' + (r.price > 0 ? mgColor : '') + '>' + mgTxt + '</span>' + (r.price > 0 ? '<span class="pct">%</span>' : '') + '</td>' +
           '<td class="r price"><input class="cp" type="number" min="0" step="0.001" id="customPriceInp" value="' + (r.price > 0 ? r.price : '') + '" placeholder="填单价" style="width:92px;text-align:right"></td>' +
           '<td class="r amt">' + (r.price > 0 ? '¥' + fm(r.amount) : '<span class="dim">—</span>') + '</td>';
       } else {
