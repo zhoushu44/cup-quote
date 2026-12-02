@@ -1118,13 +1118,15 @@
     });
     var cp = $('#customPriceInp');
     if (cp) {
+      /* input 只记值 + 标记对客档（不重渲染，重建会丢焦点打不了字） */
       cp.oninput = function () {
         state.customPrice = num(cp.value);
-        /* 填了就自动选「自定义」这一档对外 */
         if (state.customPrice > 0) state.quoteTier = rows.length - 1;
-        sync();
       };
-      cp.onfocus = function () { state.quoteTier = rows.length - 1; sync(); };
+      /* 离开输入框 / 回车才刷新整页（毛利率列、金额、报价单） */
+      cp.onchange = function () { sync(); };
+      cp.onblur = function () { sync(); };
+      cp.onkeydown = function (e) { if (e.key === 'Enter') { cp.blur(); } };
     }
     $('#unitCostOut').value = fp(rows[0].cost);
     var d = costDetail();
