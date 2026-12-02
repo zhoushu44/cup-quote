@@ -2934,8 +2934,8 @@
       if (w1 != null) { if (s.defW === w1) sc += 30; else if (Math.abs(s.defW - w1) <= 15) sc += 15; }
       if (struct === 'double' && s.group === '中空杯') sc += 50;
       if (mats.indexOf('gold') >= 0 && s.group === '金箔铝箔') sc += 45;
-      if (mats.indexOf('silver') >= 0 && s.group === '外贴/银箔') sc += 40;
-      if (struct === 'outer' && s.group === '外贴/银箔') sc += 40;
+      if (struct === 'outer' && (mats.indexOf('silver') >= 0 || mats.indexOf('white') >= 0 || mats[1] && ['silver','white','foil','gold','kraft'].indexOf(mats[1]) >= 0) && s.group === '外贴') sc += 40;
+      if (struct === 'outer' && s.group === '外贴') sc += 40;
       if (/奶茶|饮品类|水果茶/.test(raw) && s.group === '奶茶杯') sc += 28;
       if (/广告杯|企业杯|定制杯|宣传/.test(raw) && s.group === '广告杯') sc += 28;
       if (/纸桶|桶装/.test(raw) && s.group === '纸桶') sc += 40;
