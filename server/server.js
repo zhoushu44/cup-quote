@@ -688,13 +688,15 @@ async function serveApi(req, res, url) {
           });
           order.processList = rows;
         }
-        /* 业务员：写进订单本身的 salMan/salId（ERP 空着就显示下单账号），同时随客户建档 */
+        /* 业务员：写进订单本身的 salMan/salId（ERP 空着就显示下单账号），同时随客户建档。
+         * 创建人 createMan/createId 也写成所选业务员 —— 否则 ERP 列表「创建人/下单人」列显示的是
+         * 我们系统登录 ERP 的账号（颜益国），业务员看起来像"选了慧慧还是颜益国" */
         const salName = String(body3.saleMan || custIn.saleMan || '').trim();
         if (salName) {
           order.salMan = salName;
           try {
             const u = (await erp.saleManList(DATA)).filter(function (x) { return x.name === salName; })[0];
-            if (u) order.salId = u.id;
+            if (u) { order.salId = u.id; order.createMan = u.name; order.createId = u.id; }
           } catch (e) { /* 名单拉不到就只写名字 */ }
         }
 
