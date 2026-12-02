@@ -5351,6 +5351,31 @@
       viewer.onclick = function () { viewer.classList.remove('on'); };
       document.addEventListener('keydown', function (e) { if (e.key === 'Escape') viewer.classList.remove('on'); });
     }
+    /* 拖拽上传版面图：拖到缩略图 / 识别框上（报价页），松手即上传；拖入时高亮 */
+    function bindDrop(el, okCb) {
+      if (!el) return;
+      ['dragenter', 'dragover'].forEach(function (ev) {
+        el.addEventListener(ev, function (e) {
+          if (!$('#page-quote').classList.contains('on')) return;
+          var dt = e.dataTransfer; if (!dt || !dt.types || [].indexOf.call(dt.types, 'Files') < 0) return;
+          e.preventDefault(); el.classList.add('drag-on');
+        });
+      });
+      el.addEventListener('dragleave', function () { el.classList.remove('drag-on'); });
+      el.addEventListener('drop', function (e) {
+        el.classList.remove('drag-on');
+        if (!$('#page-quote').classList.contains('on')) return;
+        var dt = e.dataTransfer; if (!dt) return;
+        e.preventDefault();
+        for (var i = 0; i < dt.files.length; i++) {
+          if (/^image\//.test(dt.files[i].type)) { loadQuoteImg(dt.files[i]); break; }
+        }
+      });
+      el.addEventListener('dragend', function () { el.classList.remove('drag-on'); });
+    }
+    bindDrop($('#quoteImgBox'));
+    bindDrop($('#ocrText'));
+
     // 在报价页直接 Ctrl+V 粘贴截图
     document.addEventListener('paste', function (e) {
       if (!$('#page-quote').classList.contains('on')) return;
