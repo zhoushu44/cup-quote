@@ -66,28 +66,67 @@ async function login(DATA) {
   if (!j.token) throw new Error('ERP 登录失败：' + (j.msg || ('HTTP ' + r.status)));
   token = j.token;
   tokenTs = Date.now();
+  tokenGen++; /* 换过 token 了：让还拿着旧 token 的并发请求知道该复用而不是再登一次 */
   return token;
 }
 
-/* 带 token 的 GET/POST；401（登录过期）时重登一次再试。
+/* 带 token 的 GET/POST；令牌失效（登录过期）时重登一次再试。
  * 并发请求（业绩同步一次拉多页）时共用一次登录，不要各自去登 */
 let loginP = null;
+let tokenGen = 0; /* 登录() 里 +1；用来判断「从我发请求到现在，token 有没有被换过」 */
 async function ensureLogin(DATA) {
   if (token) return token;
-  if (!loginP) loginP = login(DATA).finally(() => { loginP = null; });
+  if (!loginP) loginP = login(DATA).finally(function () { loginP = null; });
   return loginP;
 }
+
+/* 令牌失效：只有「从我发请求到现在没人登录过」才作废 token 去重登；
+ * 已经有人刷过 token 的（并发请求），直接用新的，避免 N 个并发请求各登一次 */
+async function relogin(DATA, usedGen) {
+  if (tokenGen === usedGen) token = null;
+  return ensureLogin(DATA);
+}
+
+/* 响应体算不算「令牌失效」：
+ *   ① 真 HTTP 401；
+ *   ② 若依把 401 塞在 HTTP 200 的响应体里（线上实测就是这个形状，只判断 status 会一直失败不重登）：
+ *      {"msg":"请求访问:/base/product/list，认证失败，无法访问系统资源","code":401}
+ *   ③ 兜底：msg 或原始响应文本里带「认证失败」 */
+function isAuthFail(r, j, raw) {
+  if (r.status === 401) return true;
+  if (j && Number(j.code) === 401) return true;
+  const msg = String((j && (j.msg || j.message)) || '');
+  if (/认证失败/.test(msg)) return true;
+  return /认证失败/.test(String(raw || '').slice(0, 600));
+}
+
 async function api(DATA, p, opt, retried) {
   const c = loadCfg(DATA);
-  await ensureLogin(DATA);
+  const used = await ensureLogin(DATA);
+  const usedGen = tokenGen;
   const o = Object.assign({}, opt || {});
-  o.headers = Object.assign({ Authorization: 'Bearer ' + token }, o.headers || {});
+  o.headers = Object.assign({ Authorization: 'Bearer ' + used }, o.headers || {});
   const r = await fetch(c.url + '/prod-api' + p, o);
-  if (r.status === 401 && !retried) {
-    token = null;
-    return api(DATA, p, opt, true);
+  /* 整块读一次：既要判 401，也要留给正常分支解析，避免重复读 body */
+  let raw = '';
+  try { raw = await r.text(); } catch (e) { raw = ''; }
+  let j = {};
+  try { j = raw ? JSON.parse(raw) : {}; } catch (e) { j = {}; }
+  if (!j || typeof j !== 'object') j = {};
+  if (isAuthFail(r, j, raw)) {
+    if (!retried) {
+      await relogin(DATA, usedGen);
+      return api(DATA, p, opt, true);
+    }
+    /* 重登后仍认证失败：抛清晰错误，不再重试（绝不进死循环） */
+    const e = new Error('ERP 接口出错（' + p + '）：' +
+      (String(j.msg || j.message || '') || 'ERP 登录已失效，重新登录后仍认证失败') + ' ' +
+      (raw ? String(raw).slice(0, 300) : ('HTTP ' + r.status)));
+    e.erp = true;
+    e.code = 401;
+    e.authFailed = true;
+    throw e;
   }
-  const j = await r.json().catch(function () { return {}; });
   if (j.code && j.code !== 200) {
     const e = new Error('ERP 接口出错（' + p + '）：' + (j.msg || '') + ' ' + JSON.stringify(j).slice(0, 300));
     e.erp = true;
@@ -185,9 +224,10 @@ async function createOrder(DATA, body) {
 /* ---------- 对稿图（客户来稿）上传 ----------
  * 通用上传 /common/upload（若依），返回 {url, fileName, newFileName}；订单上写 proofImage 字段。
  * 和「设计稿」不同：设计稿进设计稿库（filePath/thumb，设计部门用），对稿图是客户给的图，印刷对稿用 */
-async function uploadProof(DATA, name, b64) {
+async function uploadProof(DATA, name, b64, retried) {
   const c = loadCfg(DATA);
-  await ensureLogin(DATA);
+  const used = await ensureLogin(DATA);
+  const usedGen = tokenGen;
   const buf = Buffer.from(String(b64).replace(/^data:[^,]+,/, ''), 'base64');
   const boundary = '----qp' + Date.now().toString(36);
   const head = Buffer.from(
@@ -198,23 +238,33 @@ async function uploadProof(DATA, name, b64) {
   const body = Buffer.concat([head, buf, tail]);
   const r = await fetch(c.url + '/prod-api/common/upload', {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'multipart/form-data; boundary=' + boundary },
+    headers: { Authorization: 'Bearer ' + used, 'Content-Type': 'multipart/form-data; boundary=' + boundary },
     body: body
   });
-  if (r.status === 401 && !arguments[3]) {
-    token = null;
-    return uploadProof(DATA, name, b64, true);
+  let raw = '';
+  try { raw = await r.text(); } catch (e) { raw = ''; }
+  let j = {};
+  try { j = raw ? JSON.parse(raw) : {}; } catch (e) { j = {}; }
+  if (isAuthFail(r, j, raw)) {
+    if (!retried) { await relogin(DATA, usedGen); return uploadProof(DATA, name, b64, true); }
+    const ae = new Error('对稿图上传失败：ERP 登录已失效，重新登录后仍认证失败');
+    ae.erp = true; ae.code = 401; ae.authFailed = true;
+    throw ae;
   }
-  const j = await r.json().catch(function () { return {}; });
-  if (!j.url) throw new Error('对稿图上传失败：' + JSON.stringify(j).slice(0, 200));
-  return { url: j.url, fileName: j.fileName || j.newFileName || name, originalFilename: j.originalFilename || name };
+  if (j.code !== 200 || !j.fileName) throw new Error('对稿图上传失败：' + JSON.stringify(j).slice(0, 200));
+  // 普通上传返回的 url 可能缺少 /prod-api，浏览器访问会 404；fileName 才是 ERP 组件使用的路径。
+  // 使用可直接访问的绝对地址，兼容 ERP 中直接将 proofImage 用作 img src 的页面。
+  const filePath = String(j.fileName);
+  const url = /^https?:\/\//i.test(filePath) ? filePath : c.url + (filePath.indexOf('/prod-api/') === 0 ? '' : '/prod-api') + (filePath.charAt(0) === '/' ? '' : '/') + filePath;
+  return { url: url, fileName: filePath, originalFilename: j.originalFilename || name };
 }
 
 /* ---------- 设计稿（版面图）上传 ---------- */
 /* 单文件，multipart 字段名必须是 file；返回 {url, originalFilename} */
-async function uploadDesign(DATA, name, b64) {
+async function uploadDesign(DATA, name, b64, retried) {
   const c = loadCfg(DATA);
-  if (!token) await login(DATA);
+  const used = await ensureLogin(DATA);
+  const usedGen = tokenGen;
   const buf = Buffer.from(String(b64).replace(/^data:[^,]+,/, ''), 'base64');
   const boundary = '----qs' + Date.now().toString(36);
   const head = Buffer.from(
@@ -225,14 +275,19 @@ async function uploadDesign(DATA, name, b64) {
   const body = Buffer.concat([head, buf, tail]);
   const r = await fetch(c.url + '/prod-api/design/design/uploadFile', {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'multipart/form-data; boundary=' + boundary },
+    headers: { Authorization: 'Bearer ' + used, 'Content-Type': 'multipart/form-data; boundary=' + boundary },
     body: body
   });
-  if (r.status === 401 && !arguments[3]) {
-    token = null;
-    return uploadDesign(DATA, name, b64, true);
+  let raw = '';
+  try { raw = await r.text(); } catch (e) { raw = ''; }
+  let j = {};
+  try { j = raw ? JSON.parse(raw) : {}; } catch (e) { j = {}; }
+  if (isAuthFail(r, j, raw)) {
+    if (!retried) { await relogin(DATA, usedGen); return uploadDesign(DATA, name, b64, true); }
+    const ae = new Error('版面图上传失败：ERP 登录已失效，重新登录后仍认证失败');
+    ae.erp = true; ae.code = 401; ae.authFailed = true;
+    throw ae;
   }
-  const j = await r.json().catch(function () { return {}; });
   if (!j.url) throw new Error('版面图上传失败：' + JSON.stringify(j).slice(0, 200));
   return { url: j.url, originalFilename: j.originalFilename || name, fileName: Buffer.from(String(name || 'layout.jpg'), 'utf8').toString('base64') };
 }
