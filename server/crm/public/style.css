@@ -91,6 +91,44 @@ textarea { width: 100%; border: 1px solid var(--line); border-radius: 6px; paddi
 .toast.on { display: block; }
 .void-row { opacity: .5; text-decoration: line-through; }
 
+/* 弹窗（复制名单等）：默认隐藏，加 .on 才浮层显示 */
+.modal-mask {
+  position: fixed; inset: 0; z-index: 200;
+  background: rgba(25, 23, 20, .42);
+  display: none; align-items: center; justify-content: center;
+  padding: 20px;
+}
+.modal-mask.on { display: flex; }
+.modal {
+  background: var(--card); border-radius: 12px; width: 460px; max-width: 100%;
+  box-shadow: 0 24px 64px -16px rgba(0,0,0,.4);
+  display: flex; flex-direction: column; overflow: hidden;
+  animation: modalIn .16s ease-out;
+}
+@keyframes modalIn {
+  from { transform: translateY(8px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.modal-head { display: flex; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line2); }
+.modal-head h3 { font-size: 14px; font-weight: 600; margin: 0; }
+.modal-x {
+  margin-left: auto; width: 24px; height: 24px; border-radius: 6px;
+  color: var(--ink3); font-size: 18px; line-height: 1;
+}
+.modal-x:hover { background: var(--line2); color: var(--ink); }
+.modal-body { padding: 16px 18px 6px; }
+.modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px 16px; }
+.btn-ghost {
+  padding: 7px 16px; border: 1px solid var(--line); border-radius: 7px;
+  background: #fff; font-size: 12.5px; color: var(--ink2);
+}
+.btn-ghost:hover { border-color: var(--ink3); }
+.modal-foot .btn { padding: 7px 20px; border-radius: 7px; }
+/* 弹窗里的分组标题行 */
+#copyModal tbody tr.grp td { background: #faf9f7; font-size: 12px; color: var(--ink2); }
+#copyModal tbody tr.grp:hover { background: #faf9f7; cursor: default; }
+#copyModal tbody tr:hover { background: var(--ac-soft); }
+
 /* 登录 */
 .login { position: fixed; inset: 0; background: var(--bg); z-index: 80; display: flex; align-items: center; justify-content: center; }
 .login-card { width: 320px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 28px 28px 22px; display: flex; flex-direction: column; gap: 10px; }
