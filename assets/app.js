@@ -42,7 +42,7 @@
     urgent: false,
     quoteTier: 1,            // 对客户展示哪一档：0 经销商 / 1 公司 / 2 个人 / 3 自定义单价
     customPrice: 0,          // 自定义档位的单价（元/只），0 = 没填
-    quote: { customer: '', contact: '', date: today(), freight: 0, other: 0, buyerTaxNo: '', buyerAddr: '', designName: '' },
+    quote: { customer: '', contact: '', date: today(), freight: 0, other: 0, spotColorFee: 0, buyerTaxNo: '', buyerAddr: '', designName: '' },
     invoice: 'none',
     shipping: 'none',
     freightPay: 'prepaid',
@@ -472,7 +472,7 @@
         specId: state.specId, cupPaper: state.cupPaper, stockV: 2,
         paperSel: state.paperSel,
         lining: state.lining, qty: state.qty, crafts: state.crafts,
-        plateAmort: state.plateAmort, urgent: state.urgent, quoteTier: state.quoteTier,
+        plateAmort: state.plateAmort, urgent: state.urgent, quoteTier: state.quoteTier, customPrice: state.customPrice,
         quote: state.quote, gradients: state.gradients,
         paper: state.paper, paperStock: state.paperStock, sizesExtra: state.sizesExtra, matsExtra: state.matsExtra, proc: state.proc,
         craftGrid: state.craftGrid, addon: state.addon, lead: state.lead,
@@ -502,6 +502,7 @@
       if (o.mode) state.mode = o.mode;
       if (o.tea) state.tea = Object.assign(state.tea, o.tea);
       if (typeof o.quoteTier === 'number') state.quoteTier = o.quoteTier;
+      if (o.customPrice != null) state.customPrice = Math.max(0, num(o.customPrice));
       if (o.quote) Object.assign(state.quote, o.quote);
       if (o.gradients && o.gradients.length) state.gradients = o.gradients;
       if (o.paper) state.paper = o.paper;
@@ -733,7 +734,7 @@
     var uc = unitCost();
     var p = state.params;
     // 版费始终摊入单价（对外不单列）
-    var per = state.qty > 0 ? plate() / state.qty : 0;
+    var per = state.qty > 0 ? (plate() + Math.max(0, num(state.quote.spotColorFee))) / state.qty : 0;
     var cost = uc + per;
     var tr = taxRate();          // 按开票类型取税点
     var urgentFee = state.urgent ? (num(p.urgentFee) || 0) : 0;   // 加急费按单计
@@ -750,12 +751,16 @@
         gross: (price - cost * (1 + tr)) * state.qty
       };
     });
-    /* 最后一行「自定义」：业务员自己输单价（不填就按成本价占位）
-     * 毛利率自动算：毛利率 = (单价 − 含税成本) ÷ 单价，与内置档位同口径 */
+    /* 最后一行「自定义」：业务员自己填**不含税**单价（0 = 没填）
+     * 与内置档位同口径：填的是不含税单价，对客单价 = 填的价 ×(1+税点)，
+     * 所以选专票/普票时合计会跟着涨（以前自定义档当一口价，切发票类型不变，口径不一致）。
+     * 毛利率 = (不含税单价 − 不含税成本) ÷ 不含税单价 —— 税点是过路的，不改变毛利率 */
     var cp = num(state.customPrice);
-    var customMargin = cp > 0 ? (cp - cost * (1 + tr)) / cp : null;
-    rows.push({ name: '自定义', margin: customMargin, custom: true, cost: cost, price: cp, amount: cp * state.qty + urgentFee, urgentFee: urgentFee,
-      gross: (cp - cost * (1 + tr)) * state.qty });
+    var cpTaxed = cp * (1 + tr);
+    var customMargin = cp > 0 ? (cp - cost) / cp : null;
+    rows.push({ name: '自定义', margin: customMargin, custom: true, cost: cost, base: cp, price: cpTaxed,
+      amount: cpTaxed * state.qty + urgentFee, urgentFee: urgentFee,
+      gross: (cpTaxed - cost * (1 + tr)) * state.qty });
     return rows;
   }
 
@@ -1099,8 +1104,8 @@
         tr.innerHTML =
           '<td>' + r.name + (i === state.quoteTier ? '<span class="tag">对客</span>' : '') + '<span class="dim" style="margin-left:4px">自己填单价</span></td>' +
           '<td class="r"><span ' + (r.price > 0 ? mgColor : '') + '>' + mgTxt + '</span>' + (r.price > 0 ? '<span class="pct">%</span>' : '') + '</td>' +
-          '<td class="r price"><input class="cp" type="number" min="0" step="0.001" id="customPriceInp" value="' + (r.price > 0 ? r.price : '') + '" placeholder="填单价" style="width:92px;text-align:right"></td>' +
-          '<td class="r amt">' + (r.price > 0 ? '¥' + fm(r.amount) : '<span class="dim">—</span>') + '</td>';
+          '<td class="r price"><input class="cp" type="number" min="0" step="0.001" id="customPriceInp" value="' + (r.base > 0 ? r.base : '') + '" placeholder="填不含税单价" title="填不含税单价，对客单价会按开票类型加税点" style="width:92px;text-align:right"></td>' +
+          '<td class="r amt">' + (r.price > 0 ? '¥' + fm(r.amount) + (taxRate() > 0 && r.base !== r.price ? '<div class="dim" style="font-size:11px">含税单价 ¥' + fp(r.price) + '</div>' : '') : '<span class="dim">—</span>') + '</td>';
       } else {
         tr.innerHTML =
           '<td>' + r.name + (i === state.quoteTier ? '<span class="tag">对客</span>' : '') + '</td>' +
@@ -1131,10 +1136,11 @@
     $('#unitCostOut').value = fp(rows[0].cost);
     var d = costDetail();
     var urgentTxt = state.urgent ? '　|　加急费 ¥' + fm(num(state.params.urgentFee) || 0) + '/单' : '';
+    var spotTxt = num(state.quote.spotColorFee) > 0 ? '　|　专色费 ¥' + fm(num(state.quote.spotColorFee)) + '（已摊入单价）' : '';
     var noFitTxt = (d.pd && d.pd.noFit) ? '　|　<span style="color:#c0392b;font-weight:600">⚠ 有纸张拼版放不下，纸成本未计入，请到成本页「纸杯」填拼版</span>' : '';
     var tierName = rows[state.quoteTier] ? rows[state.quoteTier].name : D.tiers[state.quoteTier].name;
     $('#tierNote').innerHTML = '<b>' + fq(state.qty) + '</b> 只　|　成本 <b>¥' + fp(rows[0].cost) + '</b>/只　|　' +
-      bracketHint() + '　|　<span style="color:var(--ac)">报价单只给「' + tierName + '」</span>' + urgentTxt + noFitTxt;
+      bracketHint() + '　|　<span style="color:var(--ac)">报价单只给「' + tierName + '」</span>' + urgentTxt + spotTxt + noFitTxt;
     renderCostBreak(d);
   }
 
@@ -1209,10 +1215,15 @@
     if (!box) return;
     box.innerHTML = (D.invoices || []).map(function (inv) {
       var rate = num(inv.rate) || 0;
-      return '<option value="' + inv.id + '"' + (state.invoice === inv.id ? ' selected' : '') + '>' +
-        esc(inv.name) + (rate ? '（' + (rate * 100).toFixed(0) + '%）' : '') + '</option>';
+      return '<label><input type="radio" name="invoiceType" value="' + esc(inv.id) + '"' + (state.invoice === inv.id ? ' checked' : '') + '> ' +
+        esc(inv.id === 'none' ? '不含票' : inv.name) + (rate ? '（' + (rate * 100).toFixed(0) + '%）' : '') + '</label>';
     }).join('');
-    box.onchange = function () { state.invoice = this.value; sync(); };
+    /* innerHTML 重建后按 state 再显式赋一次 checked（属性 + 结果态都对齐），
+       保证文字识别改了 state 之后单选框立刻显示为选中，不用手点一下 */
+    Array.prototype.forEach.call(box.querySelectorAll('input[name="invoiceType"]'), function (r) {
+      r.checked = (r.value === state.invoice);
+    });
+    box.onchange = function (e) { if (e.target.name === 'invoiceType') { state.invoice = e.target.value; sync(); } };
     var hint = $('#invoiceHint');
     if (hint) {
       var inv = invoiceObj();
@@ -1224,13 +1235,21 @@
   function renderShipping() {
     var box = $('#shippingSelect');
     if (!box) return;
+    var details = $('#shippingDetails');
+    if (details) details.hidden = state.freightPay !== 'collect';
+    document.querySelectorAll('input[name="freightPay"]').forEach(function (radio) {
+      radio.checked = radio.value === state.freightPay;
+      radio.onchange = function () { state.freightPay = this.value; sync(); };
+    });
     box.innerHTML = (D.shipping || []).map(function (s) {
       return '<option value="' + s.id + '"' + (state.shipping === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>';
     }).join('');
+    /* 同上：重建后按 state 再对齐一次下拉选中值 */
+    if (state.shipping && box.querySelector('option[value="' + state.shipping + '"]')) box.value = state.shipping;
     box.onchange = function () {
       state.shipping = this.value;
       // 选了快递：按梯度表自动带出运费
-      if (this.value !== 'none' && state.freightPay === 'prepaid') {
+      if (this.value !== 'none' && state.freightPay === 'collect') {
         state.quote.freight = shipCost(this.value, state.qty);
         if ($('#qFreight2')) $('#qFreight2').value = Math.round(state.quote.freight);
       }
@@ -1240,6 +1259,38 @@
       }
       sync();
     };
+  }
+
+  // 统一各类对客输出：参考运费只在不包邮时展示，不参与报价合计。
+  function shippingText(q) {
+    if (state.freightPay !== 'collect') return '包邮，运费由承揽方承担，不另收取。';
+    var ship = shippingObj();
+    return (ship.id !== 'none' ? ship.name + '，' : '') + '运费到付（客户自付）' +
+      (num(q.freight) > 0 ? '，参考运费 ¥' + fm(q.freight) + '，以实际结算为准' : '') + '。';
+  }
+
+  /* 报价单「说明」条款 —— 唯一来源：网页版报价单、导出图片、复制为文字 三处都调它，
+     改一处三处一起变（以前三处各写一份，措辞越走越散：网页写「开票类型：专票」，
+     图片写「可开专票」，复制文字写成「开票：专票，含 13% 增值税」） */
+  function quoteTerms(q) {
+    q = q || state._q || buildQuote();
+    var s = q.spec || {};
+    var terms = [];
+    terms.push('以上报价为' + (taxRate() > 0 ? '含 ' + (taxRate() * 100).toFixed(0) + '% 增值税' : '不含税') +
+      '价格，开票类型：' + invoiceObj().name + '。');
+    terms.push('交期：' + q.leadText + '（自确认样品及收到定金之日起算）。');
+    terms.push('付款方式：' + q.params.pay + '。');
+    terms.push('报价有效期：' + q.params.valid + '，逾期需重新核价。');
+    terms.push('运输方式：' + shippingText(q));
+    if (q.isTea && q.tea) {
+      terms.push('茶叶：' + q.tea.leaf + '（' + q.tea.gradeName + '），每杯净含量 ' + q.tea.net + '，保质期 ' + teaData().shelfLife + '。');
+      terms.push('包装：' + q.tea.packName + '。');
+      if (q.tea.source === 'client') terms.push('茶叶由定作方提供，已按每杯 0.2 元在单价中扣减。');
+    } else {
+      terms.push('本报价按 ' + q.paper + '、' + s.size + ' 核算；如需变更克重、尺寸、材质或工艺，须重新核价。');
+    }
+    terms.push('实际容量及印刷效果以双方确认的实物打样为准，色差在行业标准范围内属正常。');
+    return terms;
   }
 
   /* 运费自动算：优先按箱规（按方/按重量），无箱规则回退梯度表 */
@@ -1365,7 +1416,8 @@
       if (v > 0) { craftAdd += v * qty; craftNames.push((craftById(id) || {}).name || id); }
     });
 
-    var sub = total + sizeAdd + packAdd + leafCut + craftAdd;
+    var spotColorFee = Math.max(0, num(state.quote.spotColorFee));
+    var sub = total + sizeAdd + packAdd + leafCut + craftAdd + spotColorFee;
 
     var tr = taxRate();
     var withTax = sub * (1 + tr);
@@ -1373,7 +1425,8 @@
 
     var ship = shippingObj();
     var freight = num(state.quote.freight);
-    var freightAdd = (ship.id !== 'none' && state.freightPay !== 'collect') ? freight : 0;
+    // 包邮不另收运费；到付运费仅供客户参考，不计入报价。
+    var freightAdd = 0;
 
     var grand = withTax + urgentAdd + freightAdd + num(state.quote.other);
 
@@ -1392,13 +1445,13 @@
       sizeAdd: sizeAdd, sizeUnit: num(sz.add) || 0,
       base: total, unitBase: qty ? total / qty : 0,
       packName: pack.name, packAdd: packAdd, packUnit: num(pack.add) || 0,
-      craftAdd: craftAdd, craftNames: craftNames,
+      craftAdd: craftAdd, craftNames: craftNames, spotColorFee: spotColorFee,
       leafCut: leafCut, source: s.source,
       sub: sub, taxRate: tr, taxAdd: withTax - sub, withTax: withTax,
       urgentAdd: urgentAdd, freightAdd: freightAdd,
       other: num(state.quote.other),
       grand: grand,
-      unit: qty ? grand / qty : 0,
+      unit: qty ? withTax / qty : 0,
       lead: lt.text,
       net: t.netWeight
     };
@@ -1466,6 +1519,7 @@
       r.sizeAdd ? ['尺寸加价：' + r.sizeName + '（+¥' + fm(r.sizeUnit) + '/杯）', r.sizeAdd] : null,
       ['包装：' + r.packName + (r.packUnit ? '（+¥' + fm(r.packUnit) + '/杯）' : ''), r.packAdd],
       r.craftAdd ? ['工艺：' + r.craftNames.join('、') + '（×' + fq(r.qty) + '）', r.craftAdd] : null,
+      r.spotColorFee ? ['专色费（已计入）', r.spotColorFee] : null,
       r.leafCut ? ['客户提供茶叶（−0.2/杯）', r.leafCut] : null,
       r.taxAdd ? ['开票税点（' + invoiceObj().name + ' ' + (r.taxRate * 100).toFixed(0) + '%）', r.taxAdd] : null,
       state.urgent ? ['加急费', r.urgentAdd] : null,
@@ -1558,19 +1612,20 @@
           var c = allCrafts().filter(function (x) { return x.id === id; })[0];
           return c ? c.name : '';
         }).filter(Boolean).join('、') : '') +
+        (num(state.quote.spotColorFee) > 0 ? '<br>专色费 ¥' + fm(num(state.quote.spotColorFee)) + (state.quoteTier === 3 ? '（请确认自定义单价已包含，不另加）' : '（已含单价，不另加）') : '') +
         (curGram() > 0 ? '<br>单杯克重 ' + curGram().toFixed(1) + 'g' +
         '　总重量 ' + (curGram() * state.qty / 1000).toFixed(1) + 'kg' : '') +
         (sp.box ? '<br>箱规：' + sp.box : ''),
       unit: '只',
       qty: state.qty,
       price: r.price,
-      amount: r.amount
+      amount: r.price * state.qty
     });
     // 版费不单独显示：自动并入单价（plateAmort 视为始终开启）
     var ship = shippingObj();
     var freight = num(state.quote.freight);
-    // 到付时运费不由我方收，不计入明细
-    var freightCharged = (state.freightPay !== 'collect') ? freight : 0;
+    // 包邮不另收运费；到付运费仅供客户参考，不计入明细。
+    var freightCharged = 0;
     if (freightCharged > 0) {
       var shipLabel = (ship.id !== 'none') ? ship.name : '运费';
       items.push({ idx: items.length + 1, name: (ship.id !== 'none' ? '运费（' + ship.name + '）' : '运费'), spec: '按实际重量/体积结算', unit: '项', qty: 1, price: freightCharged, amount: freightCharged });
@@ -1606,7 +1661,7 @@
       }).filter(Boolean),
       qty: state.qty,
       price: r.price,
-      amount: r.amount,
+      amount: r.price * state.qty,
       leadText: leadText(),
       leadDays: leadTime().days,
       items: items,
@@ -1697,17 +1752,17 @@
         '　保质期 ' + t.shelfLife +
         (r.source === 'client' ? '　客户提供茶叶' : '') +
         (r.craftNames.length ? '<br>工艺：' + r.craftNames.join('、') : '') +
+        (r.spotColorFee > 0 ? '<br>专色费 ¥' + fm(r.spotColorFee) + '（已含单价，不另加）' : '') +
         (r.gram > 0 ? '<br>单杯 ' + r.gram + 'g　总重 ' + fmtKg(r.totalKg) : '') +
         (r.per > 0 ? '<br>箱规：' + fq(r.per) + '只装 ' + (r.boxL||'?') + '×' + (r.boxW||'?') + '×' + (r.boxH||'?') + 'cm' : ''),
       unit: '杯',
       qty: r.qty,
       price: r.unit,
-      amount: r.grand - r.freightAdd - r.other,
+      amount: r.withTax,
       note: ''
     }];
-    if (r.freightAdd > 0) {
-      items.push({ idx: 2, name: '运费（' + ship.name + '）', spec: '按实际结算', unit: '项', qty: 1, price: r.freightAdd, amount: r.freightAdd });
-    }
+    if (r.urgentAdd > 0) items.push({ idx: items.length + 1, name: '加急费', spec: '', unit: '项', qty: 1, price: r.urgentAdd, amount: r.urgentAdd });
+    if (r.other > 0) items.push({ idx: items.length + 1, name: '打样 / 专版费', spec: '', unit: '项', qty: 1, price: r.other, amount: r.other });
 
     return {
       no: state._no,
@@ -1730,13 +1785,13 @@
       crafts: [],
       qty: r.qty,
       price: r.unit,
-      amount: r.grand - r.freightAdd - r.other,
+      amount: r.withTax,
       items: items,
       total: r.grand,
       plate: 0,
       plateAmort: false,
       urgent: state.urgent,
-      freight: r.freightAdd,
+      freight: num(state.quote.freight),
       other: r.other,
       params: state.params,
       company: D.company,
@@ -1774,27 +1829,7 @@
         '</tr>';
     }).join('');
 
-    var terms = [];
-    var inv = invoiceObj(), ship = shippingObj();
-    terms.push('以上报价为' + (taxRate() > 0 ? '含 ' + (taxRate() * 100).toFixed(0) + '% 增值税' : '不含税') +
-      '价格，开票类型：' + inv.name + '。');
-    terms.push('交期：' + q.leadText + '（自确认样品及收到定金之日起算）。');
-    terms.push('付款方式：' + q.params.pay + '。');
-    terms.push('报价有效期：' + q.params.valid + '，逾期需重新核价。');
-    if (ship.id !== 'none') {
-      terms.push('运输方式：' + ship.name + (state.freightPay === 'collect' ? '，运费到付（客户自付）。' : '，运费已计入报价。'));
-    } else {
-      terms.push('运输方式：运费另议（' + q.params.ship + '）。');
-    }
-    // 茶叶杯专属说明
-    if (q.isTea && q.tea) {
-      terms.push('茶叶：' + q.tea.leaf + '（' + q.tea.gradeName + '），每杯净含量 ' + q.tea.net + '，保质期 ' + teaData().shelfLife + '。');
-      terms.push('包装：' + q.tea.packName + '。');
-      if (q.tea.source === 'client') terms.push('茶叶由定作方提供，已按每杯 0.2 元在单价中扣减。');
-    } else {
-      terms.push('本报价按 ' + q.paper + '、' + s.size + ' 核算；如需变更克重、尺寸、材质或工艺，须重新核价。');
-    }
-    terms.push('实际容量及印刷效果以双方确认的实物打样为准，色差在行业标准范围内属正常。');
+    var terms = quoteTerms(q);
 
     $('#quoteDoc').innerHTML =
       '<div class="qdoc">' +
@@ -1876,18 +1911,7 @@
     L.push('金额大写：' + moneyCN(q.total));
     L.push('');
     L.push('【说明】');
-    L.push('1. 交期：' + q.leadText + '（自确认样品及收到定金之日起算）');
-    L.push('2. 付款：' + q.params.pay);
-    L.push('3. 有效期：' + q.params.valid + '，逾期重新核价');
-    var shp = shippingObj();
-    if (shp.id !== 'none') {
-      L.push('4. 运输：' + shp.name + (state.freightPay === 'collect' ? '（运费到付）' : (q.freight > 0 ? '（运费 ¥' + fm(q.freight) + '）' : '')));
-    } else {
-      L.push('4. 运输：运费另议（' + q.params.ship + '）');
-    }
-    L.push('5. 开票：' + invoiceObj().name + (taxRate() > 0 ? '，含 ' + (taxRate() * 100).toFixed(0) + '% 增值税' : '，不含税'));
-    if (!q.isTea) L.push('6. 变更克重/尺寸/材质/工艺需重新核价；实际以确认样品为准');
-    else L.push('6. 茶叶每杯净含量 ' + q.tea.net + '，保质期 ' + teaData().shelfLife + '；实际以确认样品为准');
+    quoteTerms(q).forEach(function (t, i) { L.push((i + 1) + '. ' + t); });
     return L.join('\n');
   }
 
@@ -1926,8 +1950,7 @@
     var noteParts = [];
     if (sp.box) noteParts.push('箱规 ' + sp.box);
     if (inv.id !== 'none') noteParts.push(inv.name);
-    if (ship.id !== 'none') noteParts.push(ship.name + (state.freightPay === 'collect' ? '到付' : '包邮'));
-    else noteParts.push('不含运费');
+    noteParts.push(shippingText(q));
 
     var items = [{
       name: sp.name,
@@ -1939,11 +1962,11 @@
       amount: q.amount,
       note: noteParts.join('，')
     }];
-    if (q.freight > 0 && state.freightPay !== 'collect') {
-      items.push({ name: '运费', spec: ship.name, unit: '项', qty: 1, price: q.freight, amount: q.freight, note: '按实际结算' });
-    }
     if (q.other > 0) {
       items.push({ name: '打样 / 专版费', spec: '', unit: '项', qty: 1, price: q.other, amount: q.other, note: '' });
+    }
+    if (!q.isTea && state.urgent && num(state.params.urgentFee) > 0) {
+      items.push({ name: '加急费', spec: '', unit: '项', qty: 1, price: num(state.params.urgentFee), amount: num(state.params.urgentFee), note: '' });
     }
 
     // 二、印刷要求
@@ -1960,9 +1983,7 @@
       { n: '五', t: '交货期限', b: '支付货款之后 ' + leadDays + ' 日内出货。' },
       {
         n: '六', t: '物品运输及其它费用负担',
-        b: (ship.id !== 'none'
-          ? '发往目的地运费由' + (state.freightPay === 'collect' ? '定作方承担（到付）' : '承揽方负责') + '，如有其它要求，费用由承揽方负责。'
-          : '运费由定作方自行承担。') +
+        b: shippingText(q) +
           '运输过程中有破损或者遗漏之类的，需要补发的话，费用由承揽方负责。'
       },
       { n: '七', t: '交（提）货方式及地点', b: deliverAddr || '需方提供' },
@@ -2028,8 +2049,7 @@
     noteParts.push('包装：' + r.packName);
     if (r.source === 'client') noteParts.push('客户供茶');
     if (inv.id !== 'none') noteParts.push(inv.name);
-    if (ship.id !== 'none') noteParts.push(ship.name + (state.freightPay === 'collect' ? '到付' : '包邮'));
-    else noteParts.push('运费另议');
+    noteParts.push(shippingText(q));
 
     var items = [{
       name: teaCupTitle(r.sizeName),
@@ -2040,11 +2060,11 @@
       amount: q.amount,
       note: noteParts.join('，')
     }];
-    if (q.freight > 0 && state.freightPay !== 'collect') {
-      items.push({ name: '运费', spec: ship.name, unit: '项', qty: 1, price: q.freight, amount: q.freight, note: '按实际结算' });
-    }
     if (q.other > 0) {
       items.push({ name: '打样 / 专版费', spec: '', unit: '项', qty: 1, price: q.other, amount: q.other, note: '' });
+    }
+    if (r.urgentAdd > 0) {
+      items.push({ name: '加急费', spec: '', unit: '项', qty: 1, price: r.urgentAdd, amount: r.urgentAdd, note: '' });
     }
 
     var printReq = '四色印刷；' + r.sizeName + '（' + t.cupWeight + '，' + t.cupMaterial + '）；每杯净含量 ' + r.net + '；' +
@@ -2059,9 +2079,7 @@
       { n: '五', t: '交货期限', b: '支付货款之后 ' + leadDays + ' 日内出货。' },
       {
         n: '六', t: '物品运输及其它费用负担',
-        b: (ship.id !== 'none'
-          ? '发往目的地运费由' + (state.freightPay === 'collect' ? '定作方承担（到付）' : '承揽方负责') + '，如有其它要求，费用由承揽方负责。'
-          : '运费另议。') +
+        b: shippingText(q) +
           '运输过程中有破损或者遗漏之类的，需要补发的话，费用由承揽方负责。'
       },
       { n: '七', t: '交（提）货方式及地点', b: (state.quote.deliverAddr || '').trim() || '需方提供' },
@@ -2430,26 +2448,8 @@
     var s = q.spec, c = q.company;
     var W = 860, pad = 46, SC = 2;
 
-    // 说明文字（与 HTML 版一致）
-    var ship = shippingObj();
-    var terms = [];
-    terms.push('以上报价为' + (taxRate() > 0 ? '含 ' + (taxRate() * 100).toFixed(0) + '% 增值税，可开' + invoiceObj().name : '不含税，' + invoiceObj().name) + '。');
-    terms.push('交期：' + q.leadText + '（自确认样品及收到定金之日起算）。');
-    terms.push('付款方式：' + q.params.pay + '。');
-    terms.push('报价有效期：' + q.params.valid + '，逾期需重新核价。');
-    if (ship.id !== 'none') {
-      terms.push('运输方式：' + ship.name + (state.freightPay === 'collect' ? '，运费到付（客户自付）。' : '，运费已计入报价。'));
-    } else {
-      terms.push('运输方式：运费另议。');
-    }
-    if (q.isTea && q.tea) {
-      terms.push('茶叶：' + q.tea.leaf + '（' + q.tea.gradeName + '），每杯净含量 ' + q.tea.net + '，保质期 ' + teaData().shelfLife + '。');
-      terms.push('包装：' + q.tea.packName + '。');
-      if (q.tea.source === 'client') terms.push('茶叶由定作方提供，已按每杯 0.2 元在单价中扣减。');
-    } else {
-      terms.push('本报价按 ' + q.paper + '、' + s.size + ' 核算；如需变更克重、尺寸、材质或工艺，须重新核价。');
-    }
-    terms.push('实际容量及印刷效果以双方确认的实物打样为准，色差在行业标准范围内属正常。');
+    // 说明文字：网页版 / 图片版 / 复制为文字 三处共用 quoteTerms()，改一处处处跟着变
+    var terms = quoteTerms(q);
 
     var cv = document.createElement('canvas');
     cv.width = W * SC; cv.height = 1400;
@@ -2794,9 +2794,11 @@
     }
     /* 抹掉版号（字母-数字 / 字母数字紧挨）、克重、尺寸、ml，免得被当成数量 */
     var t2 = String(t || '')
+      .replace(/(?:(?:总价|总金额|合计|总计|金额|单价|运费|物流费|快递费|加急费|专色(?:费用|费|价格)?)\s*[：:=]?\s*[¥￥]?\s*\d+(?:\.\d+)?\s*(?:元|员|块)?|(?:pantone|潘通)\s*[a-z]?\s*\d+[a-z]?)/gi, ' ')
       .replace(/[A-Za-z]\s*-\s*\d{3,8}/g, ' ')            // C-80039 / y-19285
       .replace(/(?<![\d.A-Za-z])\d{3}\s*(?:克|g)(?![a-z])/gi, ' ')   // 300克 / 268g
-      .replace(/\d+(?:\.\d+)?\s*(?:ml|毫升|mm|cm|oz|盎司|安士)/gi, ' ')
+      .replace(/\d+(?:\.\d+)?\s*(?:元|块钱|块)(?!\/)/g, ' ')
+      .replace(/\d+(?:\.\d+)?\s*(?:ml|毫升|mm|cm|oz|盎司|安士|盘司)/gi, ' ')
       .replace(/\d+(?:\.\d+)?\s*[×x*]\s*\d+(?:\.\d+)?/g, ' ');   // 850×530
     // 1) 阿拉伯数字 + 万/w/千/k（可跟「只/个/支/杯/件/箱/装」），支持 1万5 / 1.5w / 10W
     var m = t2.match(/(\d+(?:\.\d+)?)\s*(万|w|W|千|k|K)(\d+(?:\.\d+)?)?\s*(?:只|个|支|杯|件|箱|装|pcs)?/);
@@ -2815,9 +2817,10 @@
     // 3) 纯数字 + 单位
     var m2 = t2.match(/(\d{3,8})\s*(?:只|个|支|杯|件|箱|装|pcs)/);
     if (m2) return parseInt(m2[1], 10);
-    // 4) 裸数字（3 位以上；版号已抹掉，剩下的就是数量）
-    var m4 = t2.match(/(?<![\d.])(\d{3,8})(?![\d.]|\s*(?:克|g|ml|毫升|mm|cm))/);
-    return m4 ? parseInt(m4[1], 10) : 0;
+    // 4) 裸数字仅在唯一且不涉及费用时视为数量，避免把金额或多个候选数字当数量。
+    if (/(?:加急|专色|运费|物流费|快递费|¥|￥)/.test(t)) return 0;
+    var bare = t2.match(/(?<![\d.A-Za-z])\d{3,8}(?![\d.A-Za-z]|\s*(?:克|g|ml|毫升|mm|cm))/gi);
+    return bare && bare.length === 1 ? parseInt(bare[0], 10) : 0;
   }
 
   /* 工艺同义词（扩充） */
@@ -2848,7 +2851,7 @@
     var oz = null, ml = null;
     // 盎司：9oz / 9安士 / 9盎司 / 欧8 / 欧八 / 九盎司
     var CN = { '零':0,'一':1,'二':2,'两':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10 };
-    var m1 = raw.match(/(\d+(?:\.\d+)?)\s*(?:安士|盎司|oz)/i);
+    var m1 = raw.match(/(\d+(?:\.\d+)?)\s*(?:安士|盎司|盘司|oz)/i);
     if (m1) oz = parseFloat(m1[1]);
     var m1b = raw.match(/([一二两三四五六七八九十])\s*(?:安士|盎司)/);
     if (!oz && m1b) oz = CN[m1b[1]];
@@ -2972,6 +2975,73 @@
     return m[1].replace(/\s+/g, '').replace(/[（(].*$/, '').trim();
   }
 
+  /* ---------------- 开票 / 运费 文字识别（两个识别入口共用这一套） ---------------- */
+  /* 客户文字里常带「专票」「不包邮」「顺丰到付」这类约定，认到就改单选态。
+     要点：否定优先 ——「不含运费 / 不包邮」不能被「含运费 / 包邮」抢走；
+     没提到就返回 null，不动用户当前的选择。 */
+  function billingInvName(id) {
+    var iv = (D.invoices || []).filter(function (x) { return x.id === id; })[0];
+    if (!iv) return String(id || '');
+    return iv.id === 'none' ? '不开票' : iv.name;
+  }
+  function billingShipName(id) {
+    var s = (D.shipping || []).filter(function (x) { return x.id === id; })[0];
+    return s ? s.name : String(id || '');
+  }
+
+  /* 开票类型 → D.invoices 的真实 id（none / normal / special），认不出返回 null
+     说法覆盖：不开票 不开发票 不含票 无需开票 不要发票 ｜ 普票 普通发票 增值税普通发票 开普票
+               ｜ 专票 专用发票 增值税专用发票 开专票 13个点专票 */
+  function parseInvoiceText(raw) {
+    var t = String(raw == null ? '' : raw).replace(/\u3000/g, ' ');
+    if (!t.trim()) return null;
+    /* ① 否定优先：整句说「不开票」，哪怕后面还带了票种，也按不开票 */
+    if (/不开(?:发)?票|不开发票|不要(?:开)?(?:发)?票|不用开票|无需开(?:发)?票|无需发票|不需(?:要)?开(?:发)?票|不需要发票|不含(?:发)?票|免开票|无(?:发)?票/.test(t)) return 'none';
+    /* ② 先把「不要专票 / 不开普票」这类被否掉的票种抹掉，剩下的才是客户真要的 */
+    var t2 = t.replace(/不(?:要|开|用|需|需要|含)(?:增值税)?(?:专用|普通)?(?:发票|票)/g, ' ');
+    if (/专票|专用发票|增值税专用发票/.test(t2)) return 'special';
+    if (/普票|普通发票|增值税普通发票/.test(t2)) return 'normal';
+    return null;
+  }
+
+  /* 运费方式 → prepaid（包邮）/ collect（不包邮·到付），认不出返回 null */
+  function parseFreightPayText(raw) {
+    var t = String(raw == null ? '' : raw).replace(/\u3000/g, ' ');
+    if (!t.trim()) return null;
+    /* 先把「不用到付」这类否定说法抹掉，免得被「到付」抢判 */
+    var tf = t.replace(/(?:不|不用|不需要|无需)(?:要)?(?:运费|邮费|物流|快递)?到付/g, ' ');
+    /* 到付 / 不含运费 优先（否定优先），避免「不含运费」被 /含运/ 判成包邮 */
+    if (/不包邮|不含运|不含邮|运费到付|邮费到付|物流到付|快递到付|到付|运费(?:另计|另算|自理|自付|客户付|买家付)|运费由客户|运费客户|客户承担运费|客户(?:自付|承担|自理)|买家承担|运费买家/.test(tf)) return 'collect';
+    if (/包邮|含运|运费包含|包含运费|运费已含|已含运费|运费全包|免运费|运费我方|我方承担|我方负责|送货运费|运费由我方/.test(tf)) return 'prepaid';
+    return null;
+  }
+
+  /* 物流公司 → D.shipping 的真实 id（sf / yto / zto / logistics），认不出返回 null */
+  function parseCarrierText(raw) {
+    var t = String(raw == null ? '' : raw);
+    if (/顺丰/.test(t)) return 'sf';
+    if (/圆通/.test(t)) return 'yto';
+    if (/中通/.test(t)) return 'zto';
+    if (/物流专线|专线物流/.test(t)) return 'logistics';
+    return null;
+  }
+
+  /* 识别结果写进 state 并【立刻重画单选界面】（renderInvoice / renderShipping）。
+     报价页「文字识别」和客户信息弹窗的「识别」都只调这一个函数，保证两个入口一致。
+     返回识别到的项目文案（提示用）。 */
+  function applyBillingText(raw) {
+    var got = [];
+    var inv = parseInvoiceText(raw);
+    if (inv) { state.invoice = inv; got.push('开票 ' + billingInvName(inv)); }
+    var fp = parseFreightPayText(raw);
+    if (fp) { state.freightPay = fp; got.push(fp === 'collect' ? '不包邮（运费到付）' : '包邮'); }
+    var car = parseCarrierText(raw);
+    if (car) { state.shipping = car; got.push('物流 ' + billingShipName(car)); }
+    /* 立即刷新单选态：不依赖后续 sync()，保证「粘贴完就能看见选中」 */
+    if (got.length) { renderInvoice(); renderShipping(); }
+    return got;
+  }
+
   function applyOcr() {
     var ta = $('#ocrText');
     var raw = ta ? ta.value : '';
@@ -2981,7 +3051,41 @@
       return;
     }
     var r = recognize(raw);
-    var tips = [];
+    /* 开票类型 / 包邮与否 / 物流公司：文字提到就立刻改单选态
+       （客户弹窗的识别走同一个 applyBillingText，别在入口里各写一套） */
+    var bill = applyBillingText(raw);
+    var spotMatch = raw.match(/专色(?:费用|费|价格)?\s*[：:=]?\s*[¥￥]?\s*(\d+(?:\.\d+)?)(?![\d.色a-zA-Z])\s*(?:元|员|块)?(?![a-zA-Z])/i);
+    if (spotMatch) state.quote.spotColorFee = num(spotMatch[1]);
+    // 明确标注的总价优先；无标注时只接受「带单位的数量 + 末尾裸金额」。
+    var totals = [], totalRe = /(?:总价|总金额|合计|总计|金额)\s*[:：=]?\s*[¥￥]?\s*(\d+(?:\.\d+)?)/g, tm;
+    while ((tm = totalRe.exec(raw)) !== null) {
+      if (!/(?:运费|物流费|快递费|加急费|专色(?:费|费用|价格)?|单价)\s*$/.test(raw.slice(Math.max(0, tm.index - 12), tm.index))) totals.push(parseFloat(tm[1]));
+    }
+    var total = totals.length === 1 ? totals[0] : null;
+    if (!totals.length) {
+      var adjacent = raw.match(/(?:\d+(?:\.\d+)?\s*(?:万|w|千|k)\s*(?:只|个|支|杯|件|箱|装)|\d{3,8}\s*(?:只|个|支|杯|件|箱|装))\s*[,，;；:：]?\s*(\d+(?:\.\d+)?)\s*$/i);
+      if (adjacent) total = parseFloat(adjacent[1]);
+      else {
+        var yuan = [], yuanRe = /(?<![\d.])(\d+(?:\.\d+)?)\s*(?:元|块钱|块)(?!\s*\/(?:只|个|支|杯|件))/g, ym;
+        while ((ym = yuanRe.exec(raw)) !== null) {
+          if (!/(?:单价|每只|每个|每杯|运费|物流费|快递费|加急|专色(?:费|费用|价格)?)\s*[:：=]?\s*[¥￥]?\s*$/.test(raw.slice(Math.max(0, ym.index - 12), ym.index))) yuan.push(parseFloat(ym[1]));
+        }
+        if (yuan.length === 1) total = yuan[0];
+      }
+    }
+    // 涉及附加费或单价时，总额可能不是货款，不能自动分摊。
+    var tips = [], feeAmbiguous = /加急|专色|运费|物流费|快递费|包邮|单价|每只|每个|每杯/.test(raw) || state.urgent || num(state.quote.other) > 0 || num(state.quote.spotColorFee) > 0 || state.mode === 'tea';
+    if (total != null && total > 0) {
+      if (r.qty > 0 && !feeAmbiguous) {
+        /* 自定义档填的是不含税单价，所以要先把金额里的税点剔掉，
+           否则选专票时会变成「客户说 3500，出来 3955」 */
+        var trNow = 1 + taxRate();
+        state.customPrice = total / r.qty / trNow;
+        state.quoteTier = 3;
+        tips.push('金额 ¥' + total + '，自定义单价 ¥' + fp(state.customPrice) + (taxRate() > 0 ? '（不含税，含税单价 ¥' + fp(state.customPrice * trNow) + '）' : ''));
+      } else tips.push('识别到金额 ¥' + total + '，费用或数量请核对后手动填写单价');
+    }
+    if (/专色/.test(raw) && !spotMatch) tips.push('专色费用请填写');
     if (!r.spec) tips.push('杯型没认出来');
     if (!r.qty) tips.push('数量没认出来');
 
@@ -3007,7 +3111,9 @@
     // 提示 + 高亮配置面板
     var hint = $('#adjustHint');
     if (hint) {
-      var msg = '✓ 已识别' + (r.spec ? '「' + r.spec.name + '」' : '') + (dn ? '，版面「' + dn + '」' : '') + (tips.length ? '（' + tips.join('、') + '，请在下方面板补）' : '，可在下面改');
+      var msg = '✓ 已识别' + (r.spec ? '「' + r.spec.name + '」' : '') + (dn ? '，版面「' + dn + '」' : '') +
+        (bill.length ? '，' + bill.join('、') : '') +
+        (tips.length ? '（' + tips.join('、') + '，请在下方面板补）' : '，可在下面改');
       hint.textContent = msg;
       hint.style.color = 'var(--ac)';
       setTimeout(function () { hint.textContent = '识别后在这里改'; hint.style.color = ''; }, 4000);
@@ -3018,11 +3124,13 @@
       panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
       setTimeout(function () { panel.classList.remove('flash'); }, 1400);
     }
-    toast(tips.length ? '已套用（' + tips.join('、') + '）' : (dn ? '已识别：' + r.spec.name + ' ' + dn : '已识别并套用到报价'));
+    var said = bill.concat(tips);
+    toast(said.length ? '已识别：' + said.join('、') : '已识别并套用到报价');
   }
 
   /* ---------------- 客户信息弹窗（含文字识别） ---------------- */
   var custDraft = null;
+  var custBillBackup = null;   // 弹窗打开时的开票/运费/物流，取消时还原（识别会立刻改单选态）
   var PROV_RE = '北京|天津|上海|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|河南|湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|内蒙古|广西|西藏|宁夏|新疆|台湾|香港|澳门';
 
   /* 从一段文字里抠客户信息（带标签优先，其次按特征猜） */
@@ -3094,6 +3202,7 @@
       date: state.quote.date || today(),
       freight: num(state.quote.freight) || 0
     };
+    custBillBackup = { invoice: state.invoice, freightPay: state.freightPay, shipping: state.shipping };
     fillCustInputs();
     var tip = $('#custOcrTip');
     if (tip) { tip.textContent = '识别后回填到下面，可再改'; tip.style.color = ''; }
@@ -3108,9 +3217,19 @@
     var m = $('#custModal');
     if (m) m.classList.remove('on');
     custDraft = null;
+    /* 取消 / 关闭：把弹窗里识别出来的开票、运费、物流还原，避免「点了取消报价也变了」 */
+    if (custBillBackup) {
+      state.invoice = custBillBackup.invoice;
+      state.freightPay = custBillBackup.freightPay;
+      state.shipping = custBillBackup.shipping;
+      custBillBackup = null;
+      renderInvoice();
+      renderShipping();
+    }
   }
 
-  /* 弹窗里点「识别」：只回填到弹窗，不直接写报价单 */
+  /* 弹窗里点「识别」：客户字段只回填到弹窗（点确定才写报价单）；
+     开票 / 包邮 / 物流是报价单级的选择，和报价页「文字识别」共用 applyBillingText，识别到就立刻选中 */
   function applyCustOcr() {
     var ta = $('#custOcrText');
     var raw = ta ? ta.value : '';
@@ -3125,6 +3244,7 @@
     if (r.province) custDraft.province = r.province;
     if (r.freight != null) custDraft.freight = r.freight;
     fillCustInputs();
+    var bill = applyBillingText(raw);   // 开票 / 包邮 / 物流：两个入口同一套逻辑
     var got = [];
     if (r.customer) got.push('公司');
     if (r.contact) got.push('联系人');
@@ -3132,10 +3252,11 @@
     if (r.addr) got.push('地址');
     if (r.province) got.push('省份');
     if (r.freight != null) got.push('运费');
+    var all = got.concat(bill);
     var tip = $('#custOcrTip');
-    if (got.length) {
-      if (tip) { tip.textContent = '✓ 识别到：' + got.join(' / ') + '，核对后点「确定，保存到报价单」'; tip.style.color = 'var(--ac)'; }
-      toast('已识别 ' + got.length + ' 项，确认后保存');
+    if (all.length) {
+      if (tip) { tip.textContent = '✓ 识别到：' + all.join(' / ') + '，核对后点「确定，保存到报价单」'; tip.style.color = 'var(--ac)'; }
+      toast('已识别 ' + all.length + ' 项，确认后保存');
     } else {
       if (tip) { tip.textContent = '⚠ 没认出内容，请手动填或换个说法'; tip.style.color = '#b45309'; }
     }
@@ -3153,7 +3274,8 @@
     state.quote.date = d.date || today();
     state.quote.freight = num(d.freight) || 0;
     if ($('#qFreight2')) $('#qFreight2').value = state.quote.freight || '';
-    renderCustSummary(); renderShipQuote(); renderDoc(); save();
+    custBillBackup = null;          // 确定 = 保留识别出的开票 / 运费 / 物流
+    renderCustSummary(); renderShipQuote(); sync();
     closeCustModal();
     toast('客户信息已保存到报价单');
   }
@@ -3168,7 +3290,7 @@
     if (q.buyerTaxNo) parts.push('税号 ' + q.buyerTaxNo);
     if (q.buyerAddr) parts.push(q.buyerAddr);
     if (q.province) parts.push(q.province);
-    if (num(q.freight)) parts.push('运费 ¥' + fq(q.freight));
+    if (state.freightPay === 'collect' && num(q.freight)) parts.push('客户自付参考运费 ¥' + fq(q.freight));
     // 只有日期不算填过客户，避免摘要里孤零零一个日期
     var hasCust = parts.length > 0;
     if (hasCust && q.date) parts.push(q.date);
@@ -4840,6 +4962,7 @@
   function syncCore(swapped) {
     ['#specSelect', '#specSelect2'].forEach(function (s) { var n = $(s); if (n) n.value = state.specId; });
     var qts = $('#quoteTierSel'); if (qts) qts.value = String(state.quoteTier);
+    var spotInp = $('#qSpotColorFee'); if (spotInp && document.activeElement !== spotInp) spotInp.value = num(state.quote.spotColorFee) || '';
     ['#qtyInput', '#qtyInput2'].forEach(function (s) { var n = $(s); if (n) n.value = state.qty; });
     renderSpecLine();
     renderStruct();
@@ -4849,6 +4972,7 @@
     renderInvoice();
     renderShipping();
     renderTiers();
+    if (state.mode === 'tea') renderTea();
     renderLeadBadge();
     renderWeightBox();
     renderDoc();
@@ -4997,6 +5121,7 @@
         if (!$('#qAddr').value.trim() && hit.address) $('#qAddr').value = hit.address;
       });
     }
+    $('#qSpotColorFee').oninput = function () { state.quote.spotColorFee = Math.max(0, num(this.value)); sync(); };
     $('#qOther').oninput = function () { state.quote.other = num(this.value); renderDoc(); save(); };
 
     $('#btnOcr').onclick = applyOcr;
@@ -5393,7 +5518,7 @@
   /* ==================== 服务器接口 ==================== */
   var API_ON = /^https?:$/.test(location.protocol);       // 双击本地打开的文件没有服务器
 
-  function api(method, path, body) {
+  function api(method, path, body, keepErrorFields) {
     if (!API_ON) return Promise.resolve({ ok: false, error: '本地打开的文件没有服务器，请在正式网址上使用' });
     var ctl = ('AbortController' in window) ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 20000);
@@ -5404,7 +5529,7 @@
       signal: ctl ? ctl.signal : undefined
     }).then(function (r) {
       return r.json().catch(function () { return null; }).then(function (j) {
-        return (j && j.ok) ? j : { ok: false, error: (j && j.error) || ('服务器返回 ' + r.status) };
+        return (j && j.ok) ? j : (keepErrorFields && j && typeof j === 'object' ? Object.assign({}, j, { ok: false, error: j.error || ('服务器返回 ' + r.status) }) : { ok: false, error: (j && j.error) || ('服务器返回 ' + r.status) });
       });
     }).catch(function () {
       return { ok: false, error: '连不上服务器，请检查网络后重试' };
@@ -5663,8 +5788,8 @@
   function erpClose() { if (ERP.mask) { ERP.mask.remove(); ERP.mask = null; } }
 
   /* 没配账号时先填账号（存服务器 DATA/erp.json，不入 git） */
-  function erpConfigUI() {
-    erpModal(
+  function erpConfigUI(rec) {
+    var configMask = erpModal(
       '<h3>连接印刷 ERP</h3>' +
       '<div class="erp-tip dim">填一次就行，账号保存在服务器上（ERP 的登录账号）</div>' +
       '<label>ERP 地址<input id="erpCfgUrl" value="http://dhbz.chenhukeji.cn"></label>' +
@@ -5674,27 +5799,54 @@
     $('#erpCfgSave').onclick = function () {
       var user = $('#erpCfgUser').value.trim(), pass = $('#erpCfgPass').value;
       if (!user || !pass) { toast('账号和密码都要填'); return; }
+      var btn = this;
+      btn.disabled = true;
       api('POST', '/api/erp', { config: { url: $('#erpCfgUrl').value.trim(), user: user, pass: pass } }).then(function (r) {
+        if (ERP.mask !== configMask) return;
+        btn.disabled = false;
         if (!r.ok) { toast(r.error || '保存失败'); return; }
         toast('已保存 ERP 账号');
-        erpOpen();
+        if (VIEW.rec === rec && !VIEW.dirty) erpOpen();
+        else erpClose();
       });
     };
   }
 
   function erpOpen() {
     if (!VIEW.rec || VIEW.dirty) { toast('请先点「保存」存好这张报价单，再下生产单'); return; }
-    api('GET', '/api/erp?w=config').then(function (r) {
-      if (!r.ok || !r.config || !r.config.configured) { erpConfigUI(); return; }
-      return api('GET', '/api/erp?w=meta').then(function (m) {
-        if (!m.ok) { toast('ERP 连不上：' + (m.error || '') + '　点「下单ERP」重试'); erpConfigUI(); return; }
-        ERP.prods = m.products || [];
-        if (VIEW.rec.erp && VIEW.rec.erp.code) {
-          if (!confirm('这张单已经下过生产单 ' + VIEW.rec.erp.code + '，要再下一张新的吗？')) return;
-        }
-        erpFormUI();
+    var rec = VIEW.rec;
+    var mask = erpModal('<h3>下生产单到印刷 ERP</h3><div class="erp-tip dim">正在加载 ERP 信息…</div>' +
+      '<div class="erp-foot"><button class="btn" data-erp-close>取消</button></div>');
+    function current() {
+      if (ERP.mask !== mask) return false;
+      if (VIEW.rec !== rec || VIEW.dirty) { erpClose(); return false; }
+      return true;
+    }
+    function failed(message) {
+      if (!current()) return;
+      mask.querySelector('.erp-modal').innerHTML = '<h3>加载 ERP 信息失败</h3><div class="erp-tip">' + esc(message || '请检查网络后重试') + '</div>' +
+        '<div class="erp-foot"><button class="btn" data-erp-close>取消</button><button class="btn primary" id="erpRetry">重试</button></div>';
+      mask.querySelector('#erpRetry').onclick = function () { if (current()) erpOpen(); };
+    }
+    function finish(m, config) {
+      if (!current()) return;
+      if (!config || typeof config.configured !== 'boolean') { failed('无法获取 ERP 账号配置'); return; }
+      if (!config.configured) { erpConfigUI(rec); return; }
+      if (!m.ok) { failed(m.error || 'ERP 连接失败'); return; }
+      ERP.prods = m.products || [];
+      if (rec.erp && rec.erp.code && !confirm('这张单已经下过生产单 ' + rec.erp.code + '，要再下一张新的吗？')) { erpClose(); return; }
+      if (current()) erpFormUI();
+    }
+    api('GET', '/api/erp?w=meta', null, true).then(function (m) {
+      if (!current()) return;
+      if (m.config && typeof m.config.configured === 'boolean') { finish(m, m.config); return; }
+      /* 旧服务端的 meta 不含配置时才补查；网络失败不误判为未配置。 */
+      return api('GET', '/api/erp?w=config').then(function (r) {
+        if (!current()) return;
+        if (!r.ok) { failed(r.error || m.error); return; }
+        finish(m, r.config);
       });
-    });
+    }).catch(function () { failed('加载失败，请检查网络后重试'); });
   }
 
   /* ---------- 下单 ERP：订单名 / 版面说明 / 纸种，都按老系统手工单的格式 ----------
@@ -5779,14 +5931,13 @@
     var oz = num(q.spec && q.spec.oz) || 0;
     var prodName = erpProductName(oz, q.struct, q.spec && q.spec.name);
     var prod = ERP.prods.filter(function (p) { return p.name === prodName; })[0] || erpPickProduct(oz, q.struct, q.spec && q.spec.name);
-    var freightCharged = (state.freightPay !== 'collect') ? num(q.freight) : 0;
+    var freightCharged = 0; // 运费不由报价单额外收取
     var d0 = new Date(Date.now() + (num(q.leadDays) || 7) * 86400000);
     var defDate = d0.getFullYear() + '-' + String(d0.getMonth() + 1).padStart(2, '0') + '-' + String(d0.getDate()).padStart(2, '0');
     /* 物流公司联动：报价单选的运费方式 → ERP 物流公司名（可改） */
     var shipMap = { sf: '顺丰', yto: '圆通', zto: '中通快运', logistics: '创新物流' };
-    var shipDefault = shipMap[state.shipping];
-    if (shipDefault === undefined) shipDefault = state.shipping && state.shipping !== 'none' ? '创新物流' : '创新物流';
-    if (state.shipping === 'none') shipDefault = '';
+    var shipDefault = state.freightPay !== 'collect' ? '包邮' : (shipMap[state.shipping] || '创新物流');
+    var shipOptions = ['包邮', '顺丰', '圆通', '中通快运', '创新物流'];
     var orderName = erpOrderName(q);
     var layout = erpLayoutText(q);
     var remark = '报价单 ' + (q.no || '') + (state.freightPay === 'collect' ? '；运费到付' : '');
@@ -5803,10 +5954,12 @@
       '<label>客户（报价单自动带过去，ERP 没有同名会自动建档）<span class="dim">' + esc(q.customer || '') + '　' + esc(q.contact || '') + '</span></label>' +
       '<label>业务员（选 ERP 系统用户，存进客户档案）<select id="erpSale"><option value="">（不填）</option></select></label>' +
       '<label>交货日期（今天 + 生产周期' + (num(q.leadDays) || 7) + ' 天）<input id="erpDate" type="date" value="' + defDate + '"></label>' +
-      '<label>物流公司（按报价单的运费方式自动带出）<input id="erpLogi" value="' + esc(shipDefault) + '"></label>' +
+      '<label>物流公司（按报价单运费方式自动带出，可修改）<select id="erpLogi">' + shipOptions.map(function (name) {
+        return '<option value="' + esc(name) + '"' + (name === shipDefault ? ' selected' : '') + '>' + esc(name || '（未指定）') + '</option>';
+      }).join('') + '</select></label>' +
       '<label>版面 / 工艺说明（进 ERP 的「订单详情」，老系统格式）<textarea id="erpLayout" rows="2">' + esc(layout) + '</textarea></label>' +
       '<label>备注<input id="erpRemark" value="' + esc(remark) + '"></label>' +
-      '<label class="erp-imgrow"><input type="checkbox" id="erpDesign" checked' + (state.quoteImg && state.quoteImg.src ? '' : '') + '> 需设计（ERP 订单标记「需设计」，设计稿库里有版面图）</label>' +
+      '<label class="erp-imgrow"><input type="checkbox" id="erpDesign" checked> 需设计</label>' +
       '<div class="erp-foot"><button class="btn" data-erp-close>取消</button><button class="btn primary" id="erpGo">确认下单</button></div>');
 
     var selP = $('#erpProd'), selK = $('#erpPk'), selPa = $('#erpPaper');
@@ -5852,12 +6005,20 @@
     selK.onchange = syncPackRow;
     selP.onchange = function () { selK.innerHTML = '<option>加载中…</option>'; selPa.innerHTML = '<option>加载中…</option>'; loadPk(); loadPaper(); };
 
-    /* 业务员下拉：ERP 系统用户名单 */
+    /* 只在本机浏览器记住成功下单的业务员，不随报价单或客户资料同步。 */
+    var saleSel = $('#erpSale'), saleTouched = false;
+    saleSel.onchange = function () { saleTouched = true; };
     api('GET', '/api/erp?w=saleman').then(function (r) {
-      var sel = $('#erpSale');
-      if (r.ok) sel.innerHTML += (r.list || []).map(function (u) {
+      if (!r.ok || !saleSel.isConnected) return;
+      saleSel.innerHTML += (r.list || []).map(function (u) {
         return '<option value="' + esc(u.name) + '">' + esc(u.name) + '</option>';
       }).join('');
+      if (!saleTouched) {
+        var lastSale = '';
+        try { lastSale = localStorage.getItem('erp_last_order_saleman') || ''; } catch (e) {}
+        /* 名单中已不存在时保留「不填」，不提交失效的业务员。 */
+        if (lastSale && Array.prototype.some.call(saleSel.options, function (o) { return o.value === lastSale; })) saleSel.value = lastSale;
+      }
     });
 
     $('#erpGo').onclick = function () {
@@ -5878,6 +6039,7 @@
       var paOpt = selPa.options[selPa.selectedIndex];
       var needDesign = !!( $('#erpDesign') && $('#erpDesign').checked );
       var btn = $('#erpGo');
+      var selectedSale = saleSel.value.trim();
       btn.disabled = true; btn.textContent = '正在下单…';
       var order = {
         name: ($('#erpName') && $('#erpName').value.trim()) || orderName,
@@ -5896,13 +6058,13 @@
       api('POST', '/api/erp', {
         customer: {
           name: cust, contact: String(q.contact || '').trim(),
-          receiveAddress: String(q.addr || '').trim(), saleMan: $('#erpSale').value.trim()
+          receiveAddress: String(q.addr || '').trim(), saleMan: selectedSale
         },
         order: order,
         crafts: q.crafts || [],
         paperGsm: paperGsm,
         paperKw: paperKw,
-        saleMan: $('#erpSale').value.trim(),
+        saleMan: selectedSale,
         logistics: $('#erpLogi').value.trim(),
         packInfo: (selK.value === 'custom' && $('#erpPack')) ? $('#erpPack').value.trim() : '',
         paper: paperSel,
@@ -5914,10 +6076,11 @@
         } : null
       }).then(function (r) {
         if (!r.ok) { toast(r.error || '下单失败'); btn.disabled = false; btn.textContent = '确认下单'; return; }
+        try { localStorage.setItem('erp_last_order_saleman', selectedSale); } catch (e) {}
         toast('已下生产单 ' + r.code);
         erpClose();
         if (VIEW.rec) {
-          VIEW.rec.erp = { code: r.code, id: r.id, ts: Date.now(), name: order.name, saleMan: $('#erpSale').value.trim() || '', product: prodText, qty: q.qty, money: q.total };
+          VIEW.rec.erp = { code: r.code, id: r.id, ts: Date.now(), name: order.name, saleMan: selectedSale, product: prodText, qty: q.qty, money: q.total };
           api('POST', '/api/quote', { id: VIEW.rec.id, erp: VIEW.rec.erp });
           renderBanner();
         }

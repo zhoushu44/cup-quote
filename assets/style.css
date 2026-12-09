@@ -13,6 +13,10 @@
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+.choice-row { display: flex; flex-wrap: wrap; gap: 10px 20px; margin: 8px 0 12px; }
+.choice-row label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.choice-row input { accent-color: var(--ac); }
+[hidden] { display: none !important; }
 
 body {
   background: var(--bg);
@@ -1005,7 +1009,8 @@ label.lbl-up:hover { color: var(--ac); }
 .erp-modal .erp-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .saved-banner .sb-erp { color: #1d7a4f; font-weight: 600; }
 
-.erp-modal label.erp-imgrow { color: var(--ink); background: #f2f7ef; border-radius: 6px; padding: 7px 9px; }
+.erp-modal label.erp-imgrow { display: flex; align-items: flex-start; gap: 6px; color: var(--ink); background: #f2f7ef; border-radius: 6px; padding: 7px 9px; }
+.erp-modal .erp-imgrow input[type="checkbox"] { display: inline-block; width: auto; flex: none; margin: 2px 0 0; }
 
 /* 纸杯表：材质 · 克重 · 开料 三件并排 */
 .lp-cell { white-space: nowrap; }

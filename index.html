@@ -253,18 +253,18 @@
           <select id="craftSelect" class="multi-sel" multiple size="5"></select>
 
           <div class="sub">开票 <em id="invoiceHint"></em></div>
-          <select id="invoiceSelect" class="sel-wide"></select>
+          <div id="invoiceSelect" class="choice-row" role="radiogroup" aria-label="开票类型"></div>
 
           <div class="sub">运费方式</div>
-          <select id="shippingSelect" class="sel-wide"></select>
-          <div class="field-row" id="freightRow">
-            <label class="fld grow"><span>运费金额（元）</span><input type="number" id="qFreight2" placeholder="0" min="0" step="1"></label>
-            <label class="fld w120"><span>到付 / 现付</span>
-              <select id="freightPay">
-                <option value="prepaid">现付（含在报价）</option>
-                <option value="collect">到付（客户自付）</option>
-              </select>
-            </label>
+          <div class="choice-row" role="radiogroup" aria-label="运费方式">
+            <label><input type="radio" name="freightPay" value="prepaid"> 包邮</label>
+            <label><input type="radio" name="freightPay" value="collect"> 不包邮</label>
+          </div>
+          <div id="shippingDetails" hidden>
+            <label class="fld"><span>物流方式</span><select id="shippingSelect" class="sel-wide"></select></label>
+            <div class="field-row" id="freightRow">
+              <label class="fld grow"><span>运费金额（元，客户自付参考）</span><input type="number" id="qFreight2" placeholder="0" min="0" step="1"></label>
+            </div>
           </div>
 
           <div class="sw-row">
@@ -272,6 +272,7 @@
             <span class="sw-note" id="urgentNote">交期压缩至 3 天，另加 ¥300/单</span>
           </div>
           <div class="field-row">
+            <label class="fld"><span>专色费（元）</span><input type="number" id="qSpotColorFee" placeholder="0" min="0" step="0.01"></label>
             <label class="fld"><span>打样 / 专版费（元）</span><input type="number" id="qOther" placeholder="0" min="0"></label>
           </div>
 
@@ -694,7 +695,7 @@
 
 <script src="assets/data.js?v=__V__"></script>
 <script src="assets/docx.js?v=__V__"></script>
-<script src="assets/app.js?v=__V__"></script>
+<script src="assets/app.js?v=__V__&amp;rev=20261203-sale-memory"></script>
 </body>
 </html>
 
