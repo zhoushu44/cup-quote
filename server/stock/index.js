@@ -1,18 +1,23 @@
 /* ============================================================
  * 纸库存系统（并入报价系统）
- *   DATA/stock/inventory.json  库存：[{ key, base, gsm, len, wid, name, qty, updated }]
- *   DATA/stock/movements.json  流水：[{ id, ts, key, delta, kind, ref, by, note }]
- *   DATA/stock/done.json       已扣过的 ERP/报价单号集合（防重复扣纸）
+ *   DATA/stock/state.json      库存 + 流水 + 已扣单号，三张表一次原子提交
+ *     inventory [{ key, base, gsm, len, wid, name, qty, updated }]
+ *     movements [{ id, ts, key, delta, kind, ref, by, note }]
+ *     done      已扣过的 ERP/报价单号集合（防重复扣纸）
+ *   旧版把三张表拆成三个文件，写一半失败会留下「库存已减、去重没记」，
+ *   下一轮又扣一次。现在合并成单文件，一次 rename 要么全生效要么全不变；
+ *   首次启动自动从旧文件迁移。
  *
  * key = base|gsm|len x wid   —— 与报价系统 paperStock 行的三元组一致
  *
  * 接口（由 server/server.js 挂到 /api/stock/*）：
  *   GET  /api/stock/list              库存列表（含低库存标记）
+ *   GET  /api/stock/usage?days=7|30    近7/30天用纸统计（基于扣纸流水）
  *   POST /api/stock/set               直接改某行库存（记手工调整流水）
  *   POST /api/stock/add               入库（+N 张）
  *   GET  /api/stock/movements?limit=  最近流水
  *   POST /api/stock/deduct            按一张报价单的 cost.s 扣纸（下单ERP成功后调）
- *   POST /api/stock/sync-erp          同步 ERP 最近 N 天订单补扣（按单号去重）
+ *   POST /api/stock/sync-erp          已停用，同步统一由 /sync/ 触发（返回 410）
  *   GET  /api/stock/reorder-text      生成给纸厂的补货清单文本
  * ============================================================ */
 const fs = require('fs');
@@ -32,18 +37,56 @@ function writeJson(f, obj) {
 
 function mount(opts) {
   const dir = path.join(opts.data, 'stock');
+  const stateF = path.join(dir, 'state.json');
   const invF = path.join(dir, 'inventory.json');
   const movF = path.join(dir, 'movements.json');
   const doneF = path.join(dir, 'done.json');
   const matsF = path.join(dir, 'materials.json');
 
-  const loadInv = () => readJson(invF, []);
-  const loadMov = () => readJson(movF, []);
-  const loadDone = () => readJson(doneF, {});
+  /* 严格读：文件不存在才用默认值；存在但坏了就抛错，绝不静默当成空库存 */
+  function readStrict(file, dflt, label) {
+    let raw;
+    try { raw = fs.readFileSync(file, 'utf8'); }
+    catch (e) {
+      if (e.code === 'ENOENT') return dflt;
+      throw new Error(label + '读取失败：' + e.message);
+    }
+    try { return JSON.parse(raw); }
+    catch (e) { throw new Error(label + '已损坏，请先从备份恢复再同步：' + e.message); }
+  }
+  const asArray = v => (Array.isArray(v) ? v : []);
+  const asObject = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  function loadState() {
+    let raw = null;
+    try { raw = fs.readFileSync(stateF, 'utf8'); }
+    catch (e) {
+      if (e.code !== 'ENOENT') throw new Error('纸库存状态读取失败：' + e.message);
+    }
+    if (raw !== null) {
+      let s;
+      try { s = JSON.parse(raw); }
+      catch (e) { throw new Error('纸库存 state.json 已损坏，请先从备份恢复再同步：' + e.message); }
+      return { inventory: asArray(s.inventory), movements: asArray(s.movements), done: asObject(s.done) };
+    }
+    /* 首次运行：从旧版三个文件迁移一次 */
+    return {
+      inventory: asArray(readStrict(invF, [], '纸库存 inventory.json')),
+      movements: asArray(readStrict(movF, [], '纸库存 movements.json')),
+      done: asObject(readStrict(doneF, {}, '纸库存 done.json'))
+    };
+  }
+  /* 单文件原子提交：库存、流水、去重表一次落盘 */
+  function commit(s) {
+    writeJson(stateF, { v: 2, ts: Date.now(), inventory: s.inventory, movements: s.movements, done: s.done });
+  }
+  const loadInv = () => loadState().inventory;
+  const loadMov = () => loadState().movements;
+  const loadDone = () => loadState().done;
   const loadMats = () => readJson(matsF, []);
-  const saveInv = v => writeJson(invF, v);
-  const saveMov = v => writeJson(movF, v);
-  const saveDone = v => writeJson(doneF, v);
+  const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+  const AUTO_SYNC_DAYS = 7;
+  let syncInFlight = null;
+  let autoSyncStatus = { enabled: !!opts.erpWorkorders, lastAt: 0, lastSuccessAt: 0, lastFailureAt: 0, lastResult: null, error: '' };
 
   const keyOf = (base, gsm, len, wid) => [base || 'cupstock', num(gsm), num(len), num(wid)].join('|');
   /* 材质中文名兜底（materials.json 里没有的用这个：组版工单进来的单淋膜/涂布等） */
@@ -73,22 +116,97 @@ function mount(opts) {
   }
 
   /* ---------- 核心：按扣减清单入库/出库（共用） ----------
+     s = loadState() 的整份快照 { inventory, movements, done }，调用方改完由 commit(s) 一次落盘
      items = [{ base, gsm, len, wid, sheets }]，sheets 为正数
      kind: 'order' 下单扣纸 / 'sync' 同步补扣 / 'adjust' 手工调整 / 'in' 入库 */
-  function applyDelta(inv, movs, items, kind, ref, by) {
+  function applyDelta(s, items, kind, ref, by) {
     const touched = [];
     items.forEach(it => {
-      const r = ensureRow(inv, it.base, it.gsm, it.len, it.wid);
+      const r = ensureRow(s.inventory, it.base, it.gsm, it.len, it.wid);
       const delta = -Math.round(num(it.sheets));        // 库存减少
       r.qty = num(r.qty) + delta;
       r.updated = Date.now();
-      addMovement(movs, { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      addMovement(s.movements, { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         ts: Date.now(), key: r.key, delta: delta, kind: kind, ref: ref || '', by: by || '',
         note: it.note || (it.base ? nameOf(it.base, it.gsm, it.len, it.wid) : '') });
       touched.push(r);
     });
-    saveInv(inv); saveMov(movs);
     return touched;
+  }
+
+  /* ERP 组版工单同步：按工单号去重；同时运行的请求共享同一次结果，避免重复扣纸。 */
+  async function syncWorkorders(days, who) {
+    if (syncInFlight) return syncInFlight;
+    syncInFlight = (async function () {
+      if (!opts.erpWorkorders) throw new Error('ERP 工单同步模块不可用');
+      const r = await opts.erpWorkorders(days);
+      const orders = (r && r.list) || [];
+      const s = loadState();
+      const done = s.done;
+      let changed = false;
+      const results = []; let deductedCount = 0, skipCount = 0, unmatched = [], voidCount = 0;
+      for (const w of orders) {
+        if (num(w.voidFlag) === 1 || num(w.status) === 100) { voidCount++; continue; }
+        const dkey = 'w:' + (w.name || w.code || w.id);
+        if (done[dkey]) { skipCount++; continue; }
+        const u = parseWorkorderPaper(w);
+        if (!u.items.length) { unmatched.push({ name: w.name, remark: String(w.remark || '').slice(0, 60) }); results.push({ name: w.name, skip: '识别不出用纸' }); continue; }
+        u.items.forEach(it => {
+          const row = ensureRow(s.inventory, it.base, it.gsm, it.len, it.wid);
+          const delta = -Math.round(num(it.sheets));
+          row.qty = num(row.qty) + delta;
+          row.updated = Date.now();
+          addMovement(s.movements, { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+            ts: Date.now(), key: row.key, delta: delta, kind: 'layout',
+            ref: '组版 ' + (w.name || '') + (w.product ? ' ' + w.product : ''), by: who || '',
+            note: it.note || nameOf(it.base, it.gsm, it.len, it.wid) });
+          changed = true;
+        });
+        done[dkey] = Date.now();
+        changed = true;
+        deductedCount++;
+        results.push({ name: w.name, deduct: u.items.map(x => nameOf(x.base, x.gsm, x.len, x.wid) + '×' + x.sheets) });
+      }
+      /* 库存、流水、去重一次写：写失败就整份不生效，下一轮重来也不会重复扣 */
+      if (changed) commit(s);
+      return { ok: true, total: orders.length, deducted: deductedCount, skipped: skipCount, voided: voidCount, unmatched: unmatched, results: results.slice(0, 80) };
+    })();
+    try { return await syncInFlight; }
+    finally { syncInFlight = null; }
+  }
+
+  async function syncAndUpdateStatus(days, who) {
+    try {
+      const r = await syncWorkorders(days, who);
+      const at = Date.now();
+      autoSyncStatus = Object.assign({}, autoSyncStatus, {
+        enabled: !!opts.erpWorkorders,
+        lastAt: at,
+        lastSuccessAt: at,
+        lastResult: { total: r.total, deducted: r.deducted, skipped: r.skipped, voided: r.voided },
+        error: ''
+      });
+      return r;
+    } catch (e) {
+      const at = Date.now();
+      autoSyncStatus = Object.assign({}, autoSyncStatus, {
+        enabled: !!opts.erpWorkorders,
+        lastAt: at,
+        lastFailureAt: at,
+        lastResult: null,
+        error: e.message || String(e)
+      });
+      throw e;
+    }
+  }
+
+  function triggerSync(days) {
+    const syncDays = Math.min(90, Math.max(1, num(days) || AUTO_SYNC_DAYS));
+    return syncAndUpdateStatus(syncDays, 'sync-center');
+  }
+
+  function syncStatus() {
+    return Object.assign({ intervalMs: AUTO_SYNC_INTERVAL_MS, days: AUTO_SYNC_DAYS }, autoSyncStatus);
   }
 
   /* ============================================================
@@ -166,10 +284,59 @@ function mount(opts) {
 
     if (req.method === 'GET' && (p === '/list' || p === '/')) {
       const inv = loadInv().slice().sort((a, b) => a.base.localeCompare(b.base) || a.gsm - b.gsm || a.len - b.len);
-      return send(200, { ok: true, list: inv, matNames: loadMats() });
+      return send(200, { ok: true, list: inv, matNames: loadMats(), paperCatalog: opts.paperCatalog || [],
+        autoSync: syncStatus() });
     }
     /* 材质名单（报价系统「＋添加材质 / 改名」时同步过来；纸库存页面显示中文名用） */
     if (req.method === 'GET' && p === '/materials') return send(200, { ok: true, list: loadMats() });
+    /* 近 N 个自然日用纸统计：扣纸流水(layout/sync/历史order)，排除手工库存调整和入库。 */
+    if (req.method === 'GET' && p === '/usage') {
+      const dayArg = url.searchParams.get('days');
+      const rawDays = dayArg == null ? 7 : Number(dayArg);
+      if (rawDays !== 7 && rawDays !== 30) return send(400, { ok: false, error: '统计天数只支持 7 或 30 天' });
+      const days = rawDays;
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      const from = new Date(today); from.setDate(from.getDate() - days + 1);
+      const daily = [];
+      const dayByDate = {};
+      const ymd = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      for (let i = 0; i < days; i++) {
+        const d = new Date(from); d.setDate(from.getDate() + i);
+        const date = ymd(d);
+        const item = { date: date, sheets: 0 };
+        daily.push(item); dayByDate[date] = item;
+      }
+      const paperByKey = {};
+      loadInv().forEach(r => {
+        paperByKey[r.key] = { key: r.key, base: r.base, gsm: num(r.gsm), len: num(r.len), wid: num(r.wid),
+          name: r.name || nameOf(r.base, r.gsm, r.len, r.wid), stock: num(r.qty), sheets: 0 };
+      });
+      const kinds = { layout: true, sync: true, order: true };
+      loadMov().forEach(m => {
+        const ts = num(m.ts);
+        if (!kinds[m.kind] || !(num(m.delta) < 0) || ts < from.getTime() || ts >= today.getTime() + 86400000) return;
+        const date = ymd(new Date(ts));
+        const day = dayByDate[date];
+        if (!day) return;
+        const used = Math.abs(Math.round(num(m.delta)));
+        day.sheets += used;
+        let paper = paperByKey[m.key];
+        if (!paper) {
+          const parts = String(m.key || '').split('|');
+          paper = paperByKey[m.key] = { key: m.key, base: parts[0] || '', gsm: num(parts[1]), len: num(parts[2]), wid: num(parts[3]),
+            name: m.note || m.key, stock: 0, sheets: 0 };
+        }
+        paper.sheets += used;
+      });
+      const totalSheets = daily.reduce((sum, d) => sum + d.sheets, 0);
+      const papers = Object.keys(paperByKey).map(key => {
+        const r = paperByKey[key];
+        const avgDaily = r.sheets / days;
+        return Object.assign({}, r, { avgDaily: avgDaily, coverDays: avgDaily > 0 ? Math.max(0, r.stock) / avgDaily : null });
+      }).sort((a, b) => b.sheets - a.sheets || a.name.localeCompare(b.name));
+      return send(200, { ok: true, days: days, from: ymd(from), to: ymd(today), totalSheets: totalSheets,
+        avgDaily: totalSheets / days, daily: daily, papers: papers });
+    }
     if (req.method === 'POST' && p === '/materials') {
       const list = Array.isArray(body && body.list) ? body.list.filter(x => x && x.base) : [];
       writeJson(matsF, list);
@@ -202,58 +369,38 @@ function mount(opts) {
 
     /* 直接改库存（手工调整） */
     if (p === '/set') {
-      const inv = loadInv(), movs = loadMov();
-      const r = ensureRow(inv, body.base, body.gsm, body.len, body.wid);
+      const s = loadState();
+      const r = ensureRow(s.inventory, body.base, body.gsm, body.len, body.wid);
       const to = Math.round(num(body.qty));
       const delta = to - Math.round(num(r.qty));
       r.qty = to; r.updated = Date.now();
-      if (delta !== 0) addMovement(movs, { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      if (delta !== 0) addMovement(s.movements, { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         ts: Date.now(), key: r.key, delta: delta, kind: 'adjust', ref: '', by: who || '', note: '手工改库存' });
-      saveInv(inv); saveMov(movs);
+      commit(s);
       return send(200, { ok: true, row: r });
     }
 
     /* 入库 */
     if (p === '/add') {
-      const inv = loadInv(), movs = loadMov();
+      const s = loadState();
+      const base = String(body.base || '').trim();
+      const gsm = Math.round(num(body.gsm));
+      const len = Math.round(num(body.len));
+      const wid = Math.round(num(body.wid));
       const sheets = Math.round(num(body.sheets));
+      if (!base || !(gsm > 0) || !(len > 0) || !(wid > 0)) return send(400, { ok: false, error: '材质、克重和开料尺寸不能为空' });
       if (!(sheets > 0)) return send(400, { ok: false, error: '张数要大于 0' });
-      const touched = applyDelta(inv, movs, [Object.assign({}, body, { sheets: -sheets })], 'in', body.ref, who);
+      const touched = applyDelta(s, [{ base: base, gsm: gsm, len: len, wid: wid, sheets: -sheets }], 'in', body.ref, who);
+      commit(s);
       return send(200, { ok: true, row: touched[0] });
     }
 
     /* 下单 ERP 不再扣纸（纸库存只跟「组版下达」联动）。接口保留，返回提示 */
     if (p === '/deduct') return send(200, { ok: true, skipped: true, msg: '纸库存按组版下达扣，下单不扣' });
 
-    /* 同步 ERP「组版下达」的工单（生产单办公台 /worder/workmanager）：
-     *   每张工单 remark 里排版人写了「共N万印XXXX张 长x宽x克重」——这就是实际用纸
-     *   paperNum 字段有时也填了张数，优先用；尺寸/克重以 remark 为准（排版人写的是实际领的纸）
-     *   材质前缀取 paper 字段（单淋膜 / 白卡 / 牛皮 / 涂布…）
-     *   按工单号（DL-xxxx）去重；作废工单不扣；status 30(审核)/40(下达)/50(印刷)… 都算已下达
-     * body = { days } 拉最近 N 天创建的工单 */
+    /* 保留旧客户端接口兼容；同步任务与状态更新复用统一调度入口。 */
     if (p === '/sync-erp' || p === '/sync-layout') {
-      if (!opts.erpWorkorders) return send(400, { ok: false, error: 'ERP 工单同步模块不可用' });
-      const days = Math.min(90, Math.max(1, num(body.days) || 7));
-      let r;
-      try { r = await opts.erpWorkorders(days); }
-      catch (e) { return send(502, { ok: false, error: 'ERP 连不上：' + (e.message || e) }); }
-      const orders = (r && r.list) || [];
-      const done = loadDone();
-      const inv = loadInv(), movs = loadMov();
-      const results = []; let deductedCount = 0, skipCount = 0, unmatched = [], voidCount = 0;
-      for (const w of orders) {
-        if (num(w.voidFlag) === 1 || num(w.status) === 100) { voidCount++; continue; }    // 作废工单不扣
-        const dkey = 'w:' + (w.name || w.code || w.id);
-        if (done[dkey]) { skipCount++; continue; }
-        const u = parseWorkorderPaper(w);
-        if (!u.items.length) { unmatched.push({ name: w.name, remark: String(w.remark || '').slice(0, 60) }); results.push({ name: w.name, skip: '识别不出用纸' }); continue; }
-        applyDelta(inv, movs, u.items, 'layout', '组版 ' + (w.name || '') + (w.product ? ' ' + w.product : ''), who);
-        done[dkey] = Date.now();
-        deductedCount++;
-        results.push({ name: w.name, deduct: u.items.map(x => nameOf(x.base, x.gsm, x.len, x.wid) + '×' + x.sheets) });
-      }
-      saveInv(inv); saveMov(movs); saveDone(done);
-      return send(200, { ok: true, total: orders.length, deducted: deductedCount, skipped: skipCount, voided: voidCount, unmatched: unmatched, results: results.slice(0, 80) });
+      return send(410, { ok: false, error: '纸库存同步入口已统一，请前往 /sync/ 操作' });
     }
 
     return send(404, { ok: false, error: 'not found' });
@@ -331,7 +478,8 @@ function mount(opts) {
     return { items: items, unknown: [] };
   }
 
-  return { handleApi: handleApi, calcSheets: calcSheets, calcByGuess: calcByGuess, loadInv: loadInv, keyOf: keyOf, nameOf: nameOf, ensureRow: ensureRow };
+  return { handleApi: handleApi, calcSheets: calcSheets, calcByGuess: calcByGuess, loadInv: loadInv, keyOf: keyOf, nameOf: nameOf, ensureRow: ensureRow,
+    triggerSync: triggerSync, syncStatus: syncStatus };
 }
 
 module.exports = { mount: mount, API: API };

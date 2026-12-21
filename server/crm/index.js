@@ -21,8 +21,8 @@ const { analyze, parseTime, DEFAULTS } = require('./analyze');
 const API = '/api/crm';                       // 报价系统把 /api/crm/xxx 的请求交给这里
 let DATA = '';                                // 本模块的数据目录
 let ERP = '';                                 // ERP 账号所在目录（和报价系统共用）
+let onErpConfig = null;                        // 同步 ERP 账号变更到主 ERP 客户端，避免 token/cfg 分裂
 const MAX_BODY = 1024 * 1024;
-const AUTO_SYNC_AFTER = 12 * 3600 * 1000;      // 数据超过 12 小时，启动时自动同步一次
 const DAY = 86400000;
 const SESSION_DAYS = 30;
 const COOKIE = 'crm_tok';
@@ -73,21 +73,54 @@ const data = () => cache || build();
 const invalidate = () => { cache = null; };
 const rules = () => Object.assign({}, DEFAULTS, data().settings);
 
-/* ---------- 同步（同一时间只跑一个） ---------- */
+/* ---------- 同步（只由统一同步中心调用；同一时间只跑一个） ---------- */
 const job = { running: false, log: '', error: '' };
-async function runSync(auto) {
-  if (job.running) return job;
-  job.running = true; job.error = ''; job.log = (auto ? '数据较旧，自动同步…\n' : '开始同步…\n');
+async function runUnifiedSync(force) {
+  if (job.running) throw new Error('CRM 同步正在运行');
+  const meta = readJson(F.meta, { ts: 0 });
+  if (!force && Number(meta.incrementalDisabledUntil) > Date.now()) {
+    return { skipped: true, mode: 'incremental-paused', retryAfter: Number(meta.incrementalDisabledUntil), reason: meta.incrementalError || '增量分页暂不可用，等待低频全量校准' };
+  }
+  const fullAt = Number(meta.fullAt) || Number(meta.ts) || 0;
+  const full = !!force || !meta.ts || Date.now() - fullAt >= DAY;
+  job.running = true; job.error = ''; job.log = full ? '统一同步中心：CRM 全量校准…\n' : '统一同步中心：CRM 增量同步…\n';
   try {
-    await sync.syncAll(DATA, m => { job.log += '  ' + m + '\n'; if (job.log.length > 4000) job.log = job.log.slice(-4000); }, ERP);
+    const progress = m => { job.log += '  ' + m + '\n'; if (job.log.length > 4000) job.log = job.log.slice(-4000); };
+    let result = full
+      ? await sync.syncAll(DATA, progress, ERP)
+      : await sync.syncOrdersIncremental(DATA, progress, ERP);
+    if (full) {
+      result = Object.assign({}, result, { fullAt: Date.now() });
+      writeJson(F.meta, result);
+    }
     job.log += '完成\n';
     invalidate();
+    return { mode: full ? 'full' : 'incremental', result: result };
   } catch (e) {
-    job.error = e.message;
-    job.log += '失败：' + e.message + '\n';
-  }
-  job.running = false;
-  return job;
+    const message = e.message || String(e);
+    if (!full && /需回退全量同步|需先执行全量同步/.test(message)) {
+      job.log += '本地订单基线缺失，执行一次全量校准…\n';
+      try {
+        const result = await sync.syncAll(DATA, progress => { job.log += '  ' + progress + '\n'; if (job.log.length > 4000) job.log = job.log.slice(-4000); }, ERP);
+        const calibrated = Object.assign({}, result, {
+          fullAt: Date.now(),
+          incrementalDisabledUntil: Date.now() + 3600000,
+          incrementalError: message
+        });
+        writeJson(F.meta, calibrated);
+        job.log += '全量校准完成\n';
+        invalidate();
+        return { mode: 'full-fallback', result: calibrated, fallbackReason: message };
+      } catch (fallbackError) {
+        job.error = (fallbackError.message || String(fallbackError)) + '（增量回退原因：' + message + '）';
+        job.log += '全量校准失败：' + job.error + '\n';
+        throw fallbackError;
+      }
+    }
+    job.error = message;
+    job.log += '失败：' + job.error + '\n';
+    throw e;
+  } finally { job.running = false; }
 }
 
 /* ---------- 账号与会话 ---------- */
@@ -238,21 +271,19 @@ async function serveApi(req, res, url) {
 
   if (p === '/api/meta' && method === 'GET') {
     const d = data();
-    const stale = !d.meta.ts || Date.now() - d.meta.ts > AUTO_SYNC_AFTER;
-    if (stale && !job.running && sync.status(ERP).configured) runSync(true);
     return json(res, 200, { ok: true, user: publicUser(user), meta: d.meta, sync: job, settings: d.settings,
       erp: user.role === 'admin' ? sync.maskCfg(ERP) : null });
   }
 
   if (p === '/api/sync' && method === 'POST') {
-    if (!sync.status(ERP).configured) return json(res, 200, { ok: false, error: 'ERP 账号还没配置' });
-    runSync(false);
-    return json(res, 200, { ok: true });
+    return json(res, 410, { ok: false, error: '同步入口已统一，请前往 /sync/ 操作' });
   }
 
   if (p === '/api/erp' && method === 'POST') {
+    if (job.running) return json(res, 409, { ok: false, error: 'CRM同步期间不能修改ERP账号，请等待同步结束后重试' });
     const b = await bodyOf(req);
     const c = sync.writeCfg(ERP, { url: b.url, user: b.user, pass: b.pass || null });
+    if (onErpConfig) onErpConfig(c);
     return json(res, 200, { ok: true, erp: { url: c.url, user: c.user, configured: !!(c.user && c.pass), pass: '******' } });
   }
 
@@ -469,9 +500,19 @@ function handleApi(req, res, url) {
  * 返回 { handleApi, customers, orders }，报价系统启动时调用一次 */
 function mount(opts) {
   setDirs(opts.data, opts.erpData);
+  onErpConfig = opts.onErpConfig || null;
   setSecret();
   const n = build();
-  return { handleApi, customers: n.rows.length, orders: n.meta.orders || 0, data: DATA };
+  return {
+    handleApi,
+    customers: n.rows.length,
+    orders: n.meta.orders || 0,
+    data: DATA,
+    isAdminRequest: req => { const u = currentUser(req); return !!u && u.role === 'admin'; },
+    syncStatus: () => Object.assign({}, job),
+    runUnifiedSync: runUnifiedSync,
+    erpConfigured: () => sync.status(ERP).configured
+  };
 }
 
 module.exports = { mount, API };

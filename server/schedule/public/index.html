@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f4f0">
+  <title>生产排单 · 纸杯报价</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="back" href="/">‹ 返回报价</a>
+    <div class="brand"><span class="brand-mark">排</span><span>生产排单</span></div>
+    <div class="top-actions">
+      <span class="updated" id="updatedText">正在连接 ERP…</span>
+      <button class="refresh-btn" id="refreshBtn" type="button">↻ 立即刷新</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="intro">
+      <div>
+        <div class="eyebrow">报价 → 生产的衔接台</div>
+        <h1>把已下的单，按工艺和版面排在一起</h1>
+        <p>只显示 ERP 中还未完结的生产单。版面图、盎司规格和当前工序放在一起；业务员先在这里看清楚，再到 ERP 生产工作台继续处理。这里不会改动生产单。</p>
+      </div>
+      <a class="erp-link" id="erpLink" href="http://dhbz.chenhukeji.cn/worder/workmanager" target="_blank" rel="noopener">去 ERP 生产工作台排产 ↗</a>
+    </section>
+
+    <section class="stats" aria-label="排单概况">
+      <article class="stat-card"><span>进行中生产单</span><strong id="totalCount">—</strong><small>近 60 天 · 未完结 · 未作废</small></article>
+      <article class="stat-card"><span>含版面图</span><strong id="imageCount">—</strong><small>有图直接对版，无图看订单说明</small></article>
+      <article class="stat-card"><span>最早交期</span><strong class="stat-date" id="nextDue">—</strong><small id="dueHint">按交货日期先后排</small></article>
+      <article class="stat-card stat-stage"><span>单据阶段</span><strong id="stageSummary">—</strong><small>设计分配 / 定稿 / 审核 / 组版 / 外发</small></article>
+    </section>
+
+    <section class="board">
+      <div class="board-head">
+        <div><h2>生产排单明细</h2><p id="boardHint">按工艺筛选；每个工艺组里再按盎司规格归类。</p></div>
+        <label class="search"><span>⌕</span><input id="searchInput" type="search" placeholder="搜版面名 / 客户 / ERP 单号" autocomplete="off"></label>
+      </div>
+      <div class="filters" id="craftFilters" aria-label="工艺筛选"></div>
+      <div class="notice" id="notice" role="status"></div>
+      <div class="groups" id="queueGroups"></div>
+    </section>
+
+    <footer class="workflow-note">
+      <span class="workflow-step done">① 报价保存</span><i>→</i>
+      <span class="workflow-step done">② 下生产单到 ERP</span><i>→</i>
+      <span class="workflow-step current">③ 本页按工艺 / 版面分组看单</span><i>→</i>
+      <span class="workflow-step">④ ERP 生产工作台排产、组版和下达</span>
+      <p>数据由印刷 ERP 读取，每 5 分钟检查一次；已完成或作废订单自动隐藏。排单看完后点右上方入口去 ERP 完成生产安排。</p>
+    </footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

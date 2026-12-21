@@ -12,7 +12,8 @@
   <a class="back-link" href="/" title="回到纸杯报价">‹ 返回报价</a>
   <div class="bar-right">
     <span class="dim" id="sumInfo"></span>
-    <button class="btn pri" id="btnSync">同步 ERP 组版工单…</button>
+    <a class="btn" href="/sync/">统一同步</a>
+    <button class="btn" id="btnUsage">用量看板</button>
     <button class="btn" id="btnReorder">复制补货清单</button>
     <button class="btn" id="btnMov">出入库流水</button>
     <button class="btn" id="btnAdd">入库</button>
@@ -35,46 +36,56 @@
   </div>
 </section>
 
-<!-- 同步日期选择弹窗 -->
-<div class="modal-mask" id="syncModal">
-  <div class="modal" style="width:min(420px,92vw)">
-    <h3>同步 ERP 组版工单 <span class="dim">从所选日期到今天，按工单号去重，不会重复扣</span></h3>
-    <div class="form">
-      <label>开始日期<input id="syncFrom" type="date"></label>
+<!-- 用量看板弹窗 -->
+<div class="modal-mask" id="usageModal">
+  <div class="modal usage-modal">
+    <div class="usage-head">
+      <div>
+        <h3>用纸用量看板</h3>
+        <div class="dim" id="usageRange">按组版扣纸流水统计，供采购备纸参考</div>
+      </div>
+      <div class="usage-period" role="group" aria-label="用量统计周期">
+        <button class="btn sm on" data-usage-days="7">近 7 天</button>
+        <button class="btn sm" data-usage-days="30">近 30 天</button>
+      </div>
     </div>
-    <div style="margin-top:8px">
-      <span class="dim">快捷：</span>
-      <button class="btn sm" data-days="1">最近 1 天</button>
-      <button class="btn sm" data-days="7">最近 7 天</button>
-      <button class="btn sm" data-days="30">最近 30 天</button>
-      <button class="btn sm" data-days="90">最近 90 天</button>
+    <div class="usage-summary">
+      <div class="usage-stat"><span class="dim">周期总用量</span><strong id="usageTotal">—</strong></div>
+      <div class="usage-stat"><span class="dim">日均用量</span><strong id="usageAvg">—</strong></div>
+      <div class="usage-stat"><span class="dim">有用量纸种</span><strong id="usageKinds">—</strong></div>
     </div>
-    <div class="dim" id="syncModalTip" style="margin-top:8px">同步的是「生产单办公台」里组版下达的工单：排版人写的「共N万印XXXX张 长x宽x克重」就是实际用纸。</div>
-    <div class="erp-foot">
-      <button class="btn" id="syncCancel">取消</button>
-      <button class="btn pri" id="syncGo">开始同步</button>
+    <div class="usage-chart-card">
+      <h4>每日用量 <span class="dim">单位：张</span></h4>
+      <div id="usageChart" class="usage-chart"><div class="dim">正在读取用量…</div></div>
     </div>
+    <div class="usage-table-wrap">
+      <h4>各纸种用量与库存覆盖</h4>
+      <table id="tblUsage"><thead><tr>
+        <th>纸张规格</th><th>周期用量（张）</th><th>日均（张）</th><th>当前库存（张）</th><th>按近期用量可用</th><th>建议补货（备7天）</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+    <div class="dim usage-foot">用量按组版下达扣纸及同步补扣流水计算；手工调库存、入库不计为消耗。</div>
+    <div class="erp-foot"><button class="btn" id="usageClose">关闭</button></div>
   </div>
 </div>
 
 <!-- 入库弹窗 -->
 <div class="modal-mask" id="addModal">
   <div class="modal" style="width:min(640px,94vw)">
-    <h3>纸张入库 <span class="dim">缺纸的按补货清单一次入 · 张数按 1000 整数预填（可改）</span></h3>
+    <h3>纸张入库 <span class="dim">可按补货清单入库，也可手动选择材质、开料尺寸和克重</span></h3>
     <div id="reorderList" style="display:none;margin-bottom:10px">
       <div class="dim" style="margin-bottom:6px">本次入库（张数 = 缺口向上取整到千位，可直接改）：</div>
       <table id="tblPick"><thead><tr>
         <th>纸张</th><th>克重</th><th>开料</th><th>现有</th><th>入库张数</th>
       </tr></thead><tbody></tbody></table>
     </div>
-    <div class="dim" id="manualTip" style="display:none;margin:10px 0 6px">没有缺纸行，手动填一行：</div>
+    <div class="dim" id="manualTip" style="margin:10px 0 6px">手动入库：</div>
     <div class="form" id="manualForm">
-      <label>材质<input id="inBase" placeholder="口杯纸 / 白卡纸…（输入代码也可）" list="baseList"></label>
-      <datalist id="baseList"></datalist>
-      <label>克重 g<input id="inGsm" type="number" step="1"></label>
-      <label>开料 长×宽 mm<input id="inSize" placeholder="850×530"></label>
-      <label>入库张数<input id="inSheets" type="number" step="1"></label>
-      <label>备注 / 单据号<input id="inRef" placeholder="如：纸厂送货 03-15"></label>
+      <label for="inBase">材质</label><input id="inBase" placeholder="选已有材质，也可直接输入" list="baseList" autocomplete="off"><datalist id="baseList"></datalist>
+      <label for="inSize">开料 长×宽 mm</label><input id="inSize" placeholder="选已有尺寸，也可输入 850×530" list="sizeList" autocomplete="off"><datalist id="sizeList"></datalist>
+      <label for="inGsm">克重 g</label><input id="inGsm" type="number" min="1" step="1" placeholder="选已有克重，也可直接输入" list="gsmList" autocomplete="off"><datalist id="gsmList"></datalist>
+      <label for="inSheets">入库张数</label><input id="inSheets" type="number" min="1" step="1" placeholder="请输入张数">
+      <label for="inRef">备注 / 单据号</label><input id="inRef" placeholder="如：纸厂送货 03-15">
     </div>
     <div class="erp-foot">
       <button class="btn" id="inCancel">取消</button>

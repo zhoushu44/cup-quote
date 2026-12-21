@@ -1,7 +1,7 @@
 /* ============================================================
    纸杯报价 · 纸价核算版
    单只成本 = 纸（吨价 × 纸张规格 ÷ (拼版 × 损耗)，按层累计，单层/双层由纸杯表决定）
-            + 加工费（成型 + 印刷，按数量梯度插值）
+             + 加工费（成型 + 印刷；中空/双层杯另计中空杯加工，按数量梯度插值）
             + 工艺费（按数量梯度）
    注：买来的纸本身就是淋膜纸，PE 涂膜含在纸价里，不再单独计淋膜
    报价 = 成本 ÷ (1 − 毛利率) × (1 + 税率)
@@ -42,7 +42,7 @@
     urgent: false,
     quoteTier: 1,            // 对客户展示哪一档：0 经销商 / 1 公司 / 2 个人 / 3 自定义单价
     customPrice: 0,          // 自定义档位的单价（元/只），0 = 没填
-    quote: { customer: '', contact: '', date: today(), freight: 0, other: 0, spotColorFee: 0, buyerTaxNo: '', buyerAddr: '', designName: '' },
+    quote: { customer: '', contact: '', mobile: '', date: today(), freight: 0, other: 0, spotColorFee: 0, buyerTaxNo: '', buyerAddr: '', designName: '' },
     invoice: 'none',
     shipping: 'none',
     freightPay: 'prepaid',
@@ -73,7 +73,8 @@
     paper: JSON.parse(JSON.stringify(D.paper || {})),   // 工艺参数：默认损耗 / 卷边 / 杯底余量 / PE
     paperStock: JSON.parse(JSON.stringify(D.paperStock || [])),  // 纸库（长宽 / 克重 / 吨价，可增删改）
     cupPaper: {},           // specId -> { structure, layers:[{paperId, pack, loss}] }
-    proc: { make: [], print: [] },  // 加工费梯度（元/只，与 gradients 一一对应）
+    proc: { make: [], hollow: [], print: [] },  // 加工费梯度（元/只，与 gradients 一一对应）
+    procHollowSynced: true, // 中空加工未单独编辑时随成型加工更新
     craftGrid: {},           // craftId -> [每档加价]
     addon: {},               // 历史字段，已不用（结构工费随选纸自动计）
     params: JSON.parse(JSON.stringify(D.params)),
@@ -228,6 +229,10 @@
     if (g.indexOf('外贴') >= 0) return 'outer';
     return 'single';
   }
+  /* 用户说的中空杯包含中空杯组、双层中空铝箔杯，以及手动设为双层的杯型。 */
+  function isHollowCup(sp) {
+    return !!sp && ((sp.group || '').indexOf('中空') >= 0 || /中空/.test(sp.name || '') || cupCfg(sp).structure === 'double');
+  }
   /* 在某材质族里挑克重最接近的「通用」纸（开料纸只给开料表里对应的杯型用，不参与自动匹配） */
   function paperInBase(base, wantGsm) {
     var pool = (state.paperStock || []).filter(function (p) { return (p.base || p.id) === base && p.gen; });
@@ -378,9 +383,15 @@
     return { cfg: cfg, structure: cc.structure, layers: layers, cost: cost, gram: gram, noFit: noFit };
   }
 
-  /* 加工费：成型 / 印刷 各自按数量梯度对数插值 */
+  /* 加工费：普通成型 / 中空杯加工 / 印刷各自按数量梯度对数插值 */
   function procCost(item, qty) { return interp((state.proc || {})[item] || [], qty); }
-  function procCostAll(qty) { return procCost('make', qty) + procCost('print', qty); }
+  function procCostAll(qty, sp) {
+    sp = sp || spec();
+    var hollow = state.procHollowSynced ? procCost('make', qty) : procCost('hollow', qty);
+    // 旧成本表快照没有 hollow 键；旧报价必须维持旧模型，不额外套用现行中空费。
+    if (VIEW.swap && state._legacyProcSnapshot) hollow = 0;
+    return procCost('make', qty) + procCost('print', qty) + (isHollowCup(sp) ? hollow : 0);
+  }
 
   /* 加工费默认值（元/只）：固定工费 + 开机损耗摊销 */
   function suggestProc(item, qty) {
@@ -443,12 +454,16 @@
     if (!state.matsExtra) state.matsExtra = [];     // 「纸」页手动加的材质（名称 + 吨价）
 
     // 加工费梯度：首次填充默认值，之后以用户填写为准
-    ['make', 'print'].forEach(function (k) {
+    // 新增的中空杯加工费先复制成型加工现有档位，后续可独立调整。
+    if (state.procHollowSynced == null) state.procHollowSynced = true;
+    if (state.procHollowSynced || !state.proc.hollow || !state.proc.hollow.length) state.proc.hollow = (state.proc.make || []).slice();
+    ['make', 'hollow', 'print'].forEach(function (k) {
       if (!state.proc[k]) state.proc[k] = [];
-      while (state.proc[k].length < state.gradients.length) {
+      while (k !== 'hollow' && state.proc[k].length < state.gradients.length) {
         state.proc[k].push(suggestProc(k, state.gradients[state.proc[k].length]));
       }
     });
+    if (state.procHollowSynced) state.proc.hollow = state.proc.make.slice();
 
     // 旧版「结构附加工费」已废弃（单层/双层由纸杯表选纸决定），加载后清掉
     if (state.addon.struct) delete state.addon.struct;
@@ -474,7 +489,7 @@
         lining: state.lining, qty: state.qty, crafts: state.crafts,
         plateAmort: state.plateAmort, urgent: state.urgent, quoteTier: state.quoteTier, customPrice: state.customPrice,
         quote: state.quote, gradients: state.gradients,
-        paper: state.paper, paperStock: state.paperStock, sizesExtra: state.sizesExtra, matsExtra: state.matsExtra, proc: state.proc,
+        paper: state.paper, paperStock: state.paperStock, sizesExtra: state.sizesExtra, matsExtra: state.matsExtra, proc: state.proc, procHollowSynced: state.procHollowSynced,
         craftGrid: state.craftGrid, addon: state.addon, lead: state.lead,
         shipGrid: state.shipGrid, wt: state.wt, boxCfg: state.boxCfg, shipZones: state.shipZones, customSpecs: state.customSpecs, customCrafts: state.customCrafts, specOrder: state.specOrder, craftOrder: state.craftOrder,
         specHidden: state.specHidden, specDims: state.specDims,
@@ -484,7 +499,6 @@
         quoteImg: state.quoteImg,
         viewId: VIEW.rec ? VIEW.rec.id : null, viewDirty: !!(VIEW.rec && VIEW.dirty)
       }));
-      $('#saveState').textContent = '已保存';
     } catch (e) {}
   }
 
@@ -512,6 +526,7 @@
       if (o.matsExtra) state.matsExtra = o.matsExtra;
       if (o.cupPaper) state.cupPaper = o.cupPaper;
       if (o.proc) state.proc = o.proc;
+      if (typeof o.procHollowSynced === 'boolean') state.procHollowSynced = o.procHollowSynced;
       if (o.craftGrid) state.craftGrid = o.craftGrid;
       if (o.shipGrid) state.shipGrid = o.shipGrid;
       if (o.wt) state.wt = o.wt;
@@ -635,7 +650,7 @@
   /* 任意杯型的单只成本（纸杯表用） */
   function cupCost(sp, qty) {
     var pd = cupPaperCalc(sp);
-    var proc = procCostAll(qty);
+    var proc = procCostAll(qty, sp);
     var craft = 0;
     state.crafts.forEach(function (id) { craft += craftPrice(id, qty); });
     return { paper: pd.cost, lining: 0, proc: proc, craft: craft, total: pd.cost + proc + craft, pd: pd };
@@ -1156,9 +1171,11 @@
     var packTxt = pd.layers.map(function (L) {
       return (pd.layers.length > 1 ? L.name + ' ' : '') + '拼版 ' + L.pack + ' · 损耗 ' + L.loss + '%' + lossStartTxt(L);
     }).join('；');
+    var showHollowProc = isHollowCup(spec()) && !(VIEW.swap && state._legacyProcSnapshot);
     box.innerHTML =
       '<b>成本构成</b>　纸：' + lay + '　（' + packTxt + '）<br>' +
       '加工 ¥' + fp(d.proc) + '（成型 ¥' + fp(procCost('make', state.qty)) +
+      (showHollowProc ? ' + 中空杯加工 ¥' + fp(state.procHollowSynced ? procCost('make', state.qty) : procCost('hollow', state.qty)) : '') +
       ' + 印刷 ¥' + fp(procCost('print', state.qty)) + '）　+ 工艺 ¥' + fp(d.craft) + '　= <b>¥' + fp(d.total) + '</b>';
   }
 
@@ -1647,6 +1664,7 @@
       date: state.quote.date || today(),
       customer: state.quote.customer || '',
       contact: state.quote.contact || '',
+      mobile: state.quote.mobile || '',
       buyerTaxNo: state.quote.buyerTaxNo || '',
       buyerAddr: state.quote.buyerAddr || '',
       spec: { name: sp.name, oz: sp.oz, ml: sp.ml, size: '上口 ' + sp.top + ' × 下口 ' + sp.bottom + ' × 高 ' + sp.height + 'mm', box: sp.box, weight: sp.defW + 'g' },
@@ -1769,6 +1787,7 @@
       date: state.quote.date || today(),
       customer: state.quote.customer || '',
       contact: state.quote.contact || '',
+      mobile: state.quote.mobile || '',
       buyerTaxNo: state.quote.buyerTaxNo || '',
       buyerAddr: state.quote.buyerAddr || '',
       spec: {
@@ -3131,12 +3150,14 @@
   /* ---------------- 客户信息弹窗（含文字识别） ---------------- */
   var custDraft = null;
   var custBillBackup = null;   // 弹窗打开时的开票/运费/物流，取消时还原（识别会立刻改单选态）
+  var quoteCustomerLookup = { seq: 0, timer: null };
+  var quoteCustomerProfile = null;
   var PROV_RE = '北京|天津|上海|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|河南|湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|内蒙古|广西|西藏|宁夏|新疆|台湾|香港|澳门';
 
   /* 从一段文字里抠客户信息（带标签优先，其次按特征猜） */
   function parseCustomer(raw) {
     var t = String(raw || '').replace(/\u3000/g, ' ').trim();
-    var out = { customer: '', contact: '', taxNo: '', addr: '', province: '', freight: null };
+    var out = { customer: '', contact: '', mobile: '', taxNo: '', addr: '', province: '', freight: null };
     var grab = function (re) {
       var m = t.match(re);
       return m && m[1] ? String(m[1]).trim() : '';
@@ -3160,6 +3181,7 @@
       grab(/([\u4e00-\u9fa5]{2,4})\s*(?:先生|女士|经理)?\s*1[3-9]\d{9}/);
     var phone = grab(/(1[3-9]\d{9})/) || grab(/(0\d{2,3}[-\s]?\d{7,8})/);
     out.contact = [name, phone].filter(Boolean).join(' ');
+    out.mobile = phone;
     // 税号（18 位统一社会信用代码，排除纯数字电话）
     out.taxNo = grab(/(?:税号|纳税人识别号|统一社会信用代码)[：:]\s*([0-9A-Za-z]{15,20})/) ||
       grab(/([0-9A-HJ-NPQRTUWXY]{2}\d{6}[0-9A-HJ-NPQRTUWXY]{10})/);
@@ -3185,6 +3207,7 @@
     set('#qDesignName', d.designName || '');
     set('#qTaxNo', d.taxNo || '');
     set('#qContact', d.contact || '');
+    set('#qMobile', d.mobile || '');
     set('#qAddr', d.addr || '');
     set('#qProvince', d.province || '');
     set('#qDate', d.date || today());
@@ -3197,11 +3220,17 @@
       designName: state.quote.designName || '',
       taxNo: state.quote.buyerTaxNo || '',
       contact: state.quote.contact || '',
+      mobile: state.quote.mobile || '',
       addr: state.quote.buyerAddr || '',
       province: state.quote.province || '',
       date: state.quote.date || today(),
       freight: num(state.quote.freight) || 0
     };
+    if (quoteCustomerProfile && quoteCustomerProfile.name === custDraft.customer) {
+      if (!custDraft.contact) custDraft.contact = quoteCustomerProfile.linkman || '';
+      if (!custDraft.mobile) custDraft.mobile = quoteCustomerProfile.mobile || '';
+      if (!custDraft.addr) custDraft.addr = quoteCustomerProfile.address || '';
+    }
     custBillBackup = { invoice: state.invoice, freightPay: state.freightPay, shipping: state.shipping };
     fillCustInputs();
     var tip = $('#custOcrTip');
@@ -3239,6 +3268,7 @@
     if (!custDraft) custDraft = {};
     if (r.customer) custDraft.customer = r.customer;
     if (r.contact) custDraft.contact = r.contact;
+    if (r.mobile) custDraft.mobile = r.mobile;
     if (r.taxNo) custDraft.taxNo = r.taxNo;
     if (r.addr) custDraft.addr = r.addr;
     if (r.province) custDraft.province = r.province;
@@ -3269,6 +3299,7 @@
     state.quote.designName = stripDesignHead(String(d.designName || '').trim());
     state.quote.buyerTaxNo = String(d.taxNo || '').trim();
     state.quote.contact = String(d.contact || '').trim();
+    state.quote.mobile = String(d.mobile || '').trim();
     state.quote.buyerAddr = String(d.addr || '').trim();
     state.quote.province = d.province || '';
     state.quote.date = d.date || today();
@@ -3277,6 +3308,7 @@
     custBillBackup = null;          // 确定 = 保留识别出的开票 / 运费 / 物流
     renderCustSummary(); renderShipQuote(); sync();
     closeCustModal();
+    if (state.quote.customer) lookupQuoteCustomer(state.quote.customer, true);
     toast('客户信息已保存到报价单');
   }
 
@@ -3296,6 +3328,58 @@
     if (hasCust && q.date) parts.push(q.date);
     n.textContent = hasCust ? parts.join(' ｜ ') : '未填写客户信息（点右侧「客户」填写）';
     n.classList.toggle('dim', !hasCust);
+    var profile = quoteCustomerProfile && quoteCustomerProfile.name === q.customer ? quoteCustomerProfile : null;
+    renderQuoteCustomerCard(profile || { name: q.customer, linkman: q.contact, mobile: q.mobile, address: q.buyerAddr }, profile ? 'profile' : 'quote');
+  }
+
+  /* 报价前的客户档案摘要。只显示档案/ERP 实际返回的字段，不猜电话或地址。 */
+  function renderQuoteCustomerCard(customer, source) {
+    var card = $('#quoteCustomerCard');
+    if (!card) return;
+    var name = String((customer && customer.name) || state.quote.customer || '').trim();
+    var contact = String(state.quote.contact || (customer && customer.linkman) || '').trim();
+    var phone = String(state.quote.mobile || (customer && customer.mobile) || '').trim();
+    var address = String(state.quote.buyerAddr || (customer && (customer.address || customer.addr)) || '').trim();
+    var owner = String((customer && customer.saleMan) || '').trim();
+    if (!name) { card.style.display = 'none'; return; }
+    card.style.display = '';
+    $('#quoteCustomerName').textContent = name;
+    $('#quoteCustomerContact').textContent = contact || '—';
+    $('#quoteCustomerPhone').textContent = phone || '—';
+    $('#quoteCustomerAddress').textContent = address || '—';
+    $('#quoteCustomerOwner').textContent = owner ? '业务员：' + owner : '';
+    $('#quoteCustomerHint').textContent = source === 'profile'
+      ? '报价前请核对联系人、电话和收货地址；空白项表示客户档案里暂无记录。'
+      : '未找到对应客户档案，当前显示的是报价单里已填写的信息。';
+  }
+
+  /* 按名称读取 ERP 客户档案，填补 CRM/ERP 同步中没有带入的联系方式；旧报价仍可直接用本地字段。 */
+  function lookupQuoteCustomer(name, openProfile) {
+    var key = String(name || '').trim();
+    var seq = ++quoteCustomerLookup.seq;
+    if (!key) { renderQuoteCustomerCard(null); return Promise.resolve(null); }
+    return api('GET', '/api/erp?w=customers&q=' + encodeURIComponent(key)).then(function (r) {
+      if (seq !== quoteCustomerLookup.seq || key !== String(state.quote.customer || '').trim()) return null;
+      var list = (r && r.ok && r.list) || [];
+      var hit = list.filter(function (c) { return c.name === key; })[0] || null;
+      if (!hit) {
+        if (openProfile && (!quoteCustomerProfile || quoteCustomerProfile.name !== key)) { quoteCustomerProfile = null; renderQuoteCustomerCard(null); }
+        return null;
+      }
+      if (openProfile) {
+        var changed = false;
+        if (!state.quote.contact && hit.linkman) { state.quote.contact = hit.linkman; changed = true; }
+        if (!state.quote.mobile && hit.mobile) { state.quote.mobile = hit.mobile; changed = true; }
+        if (!state.quote.buyerAddr && hit.address) { state.quote.buyerAddr = hit.address; changed = true; }
+        renderQuoteCustomerCard(quoteCustomerProfile, 'profile');
+        renderCustSummary();
+        if (changed) sync();
+      }
+      return hit;
+    }).catch(function () {
+      if (seq === quoteCustomerLookup.seq && openProfile && (!quoteCustomerProfile || quoteCustomerProfile.name !== key)) { quoteCustomerProfile = null; renderQuoteCustomerCard(null); }
+      return null;
+    });
   }
 
   /* 在同材质族里找克重最接近的纸
@@ -3376,7 +3460,7 @@
         del.onclick = function () {
           if (state.gradients.length <= 1) { toast('至少保留一档'); return; }
           state.gradients.splice(i, 1);
-          ['make', 'print'].forEach(function (k) { if (state.proc[k]) state.proc[k].splice(i, 1); });
+          ['make', 'hollow', 'print'].forEach(function (k) { if (state.proc[k]) state.proc[k].splice(i, 1); });
           allCrafts().forEach(function (c) { if (state.craftGrid[c.id]) state.craftGrid[c.id].splice(i, 1); });
           save(); renderGradients(); renderProcTable(); renderCraftTable(); sync();
         };
@@ -3389,9 +3473,11 @@
         var last = state.gradients[state.gradients.length - 1] || 1000;
         var next = Math.round(last * 2 / 100) * 100;
         state.gradients.push(next);
-        ['make', 'print'].forEach(function (k) {
+        ['make', 'hollow', 'print'].forEach(function (k) {
           if (!state.proc[k]) state.proc[k] = [];
-          state.proc[k].push(state.proc[k][state.proc[k].length - 1] || suggestProc(k, next));
+          state.proc[k].push(k === 'hollow'
+            ? (state.procHollowSynced ? (state.proc.make[state.proc.make.length - 1] || suggestProc('make', next)) : (state.proc.hollow[state.proc.hollow.length - 1] || suggestProc('make', next)))
+            : (state.proc[k][state.proc[k].length - 1] || suggestProc(k, next)));
         });
         allCrafts().forEach(function (c) {
           if (!state.craftGrid[c.id]) state.craftGrid[c.id] = [];
@@ -3880,12 +3966,13 @@
     }
   }
 
-  /* 加工费梯度（成型 / 印刷） */
+  /* 加工费梯度（成型 / 中空杯 / 印刷） */
   function renderProcTable() {
     var tbl = $('#procTable');
     if (!tbl) return;
     var items = [
       { k: 'make', name: '成型加工', desc: '模切 / 卷边 / 粘合 / 成型，含开机摊销' },
+      { k: 'hollow', name: '中空杯加工', desc: '与成型加工保持联动；编辑本行后解除联动，中空杯报价单独计入' },
       { k: 'print', name: '印刷开机', desc: '油墨 + 开机损耗摊销（版费另计，摊入单价）' }
     ];
     var head = '<thead><tr><th class="l">加工项</th>' +
@@ -3897,7 +3984,7 @@
         state.gradients.map(function (g, i) {
           return '<td><input type="number" min="0" step="0.0005" data-pr="' + it.k + '" data-i="' + i + '" value="' + (arr[i] != null ? arr[i] : '') + '"></td>';
         }).join('') +
-        '<td class="cur-cell">¥' + fp(procCost(it.k, state.qty)) + '</td>' +
+        '<td class="cur-cell">¥' + fp(it.k === 'hollow' && state.procHollowSynced ? procCost('make', state.qty) : procCost(it.k, state.qty)) + '</td>' +
         '<td class="ds">' + esc(it.desc) + '</td></tr>';
     });
     tbl.innerHTML = head + '<tbody>' + rows.join('') + '</tbody>';
@@ -3906,6 +3993,8 @@
         var k = inp.dataset.pr, i = +inp.dataset.i;
         if (!state.proc[k]) state.proc[k] = [];
         state.proc[k][i] = inp.value === '' ? null : num(inp.value);
+        if (k === 'make' && state.procHollowSynced) state.proc.hollow = state.proc.make.slice();
+        if (k === 'hollow') state.procHollowSynced = false;
         save(); renderProcTable(); sync();
       };
     });
@@ -5062,7 +5151,7 @@
     }
 
     /* 客户信息：弹窗内编辑草稿，点「确定」才写入报价单 */
-    [['#qCustomer', 'customer'], ['#qDesignName', 'designName'], ['#qTaxNo', 'taxNo'], ['#qContact', 'contact'], ['#qAddr', 'addr']].forEach(function (p) {
+      [['#qCustomer', 'customer'], ['#qDesignName', 'designName'], ['#qTaxNo', 'taxNo'], ['#qContact', 'contact'], ['#qMobile', 'mobile'], ['#qAddr', 'addr']].forEach(function (p) {
       var n = $(p[0]);
       if (!n) return;
       n.oninput = function () { if (custDraft) custDraft[p[1]] = this.value; };
@@ -5101,10 +5190,16 @@
       qCustInp.setAttribute('autocomplete', 'off');
       qCustInp.addEventListener('input', function () {
         var v = this.value.trim();
+        if (v !== state.quote.customer || (quoteCustomerProfile && v !== quoteCustomerProfile.name)) {
+          quoteCustomerLookup.seq++;
+          quoteCustomerProfile = null;
+          renderQuoteCustomerCard(null);
+        }
         clearTimeout(qCustTimer);
         if (!v) return;
         qCustTimer = setTimeout(function () {
           api('GET', '/api/erp?w=customers&q=' + encodeURIComponent(v)).then(function (r) {
+            if (v !== String(qCustInp.value || '').trim()) return;
             qCustRows = (r.ok && r.list) || [];
             var dl = $('#qCustList');
             if (dl) dl.innerHTML = qCustRows.map(function (c) {
@@ -5118,7 +5213,12 @@
         var hit = qCustRows.filter(function (c) { return c.name === v; })[0];
         if (!hit) return;
         if (!$('#qContact').value.trim() && hit.linkman) $('#qContact').value = hit.linkman;
+        if (!$('#qMobile').value.trim() && hit.mobile) $('#qMobile').value = hit.mobile;
         if (!$('#qAddr').value.trim() && hit.address) $('#qAddr').value = hit.address;
+        custDraft.contact = $('#qContact').value;
+        custDraft.mobile = $('#qMobile').value;
+        custDraft.addr = $('#qAddr').value;
+        quoteCustomerProfile = hit;
       });
     }
     $('#qSpotColorFee').oninput = function () { state.quote.spotColorFee = Math.max(0, num(this.value)); sync(); };
@@ -5186,7 +5286,7 @@
     function backupObj() {
       return {
         v: 5, stockV: 2, gradients: state.gradients,
-        paper: state.paper, paperStock: state.paperStock, sizesExtra: state.sizesExtra, matsExtra: state.matsExtra, cupPaper: state.cupPaper, proc: state.proc,
+        paper: state.paper, paperStock: state.paperStock, sizesExtra: state.sizesExtra, matsExtra: state.matsExtra, cupPaper: state.cupPaper, proc: state.proc, procHollowSynced: state.procHollowSynced,
         craftGrid: state.craftGrid, addon: state.addon,
         specOrder: state.specOrder, craftOrder: state.craftOrder, teaState: state.tea,
         tiers: D.tiers, invoices: D.invoices,
@@ -5209,6 +5309,7 @@
       if (o.matsExtra) state.matsExtra = o.matsExtra;
       state.cupPaper = o.stockV === 2 ? (o.cupPaper || {}) : {};
       if (o.proc) state.proc = o.proc;
+      state.procHollowSynced = typeof o.procHollowSynced === 'boolean' ? o.procHollowSynced : true;
       if (o.craftGrid) state.craftGrid = o.craftGrid;
       if (o.addon) state.addon = o.addon;
       if (o.params) Object.assign(state.params, o.params);
@@ -5244,9 +5345,10 @@
     };
     $('#btnFillSuggest').onclick = function () {
       if (!confirm('用参考值填充「加工」梯度表所有格？已填的会被覆盖。')) return;
-      ['make', 'print'].forEach(function (k) {
-        state.proc[k] = state.gradients.map(function (g) { return suggestProc(k, g); });
-      });
+      state.proc.make = state.gradients.map(function (g) { return suggestProc('make', g); });
+      state.proc.hollow = state.proc.make.slice();
+      state.procHollowSynced = true;
+      state.proc.print = state.gradients.map(function (g) { return suggestProc('print', g); });
       save(); renderProcTable(); sync();
       toast('已填充加工费参考值');
     };
@@ -5273,7 +5375,7 @@
     $('#btnExportAll').onclick = function () {
       saveBlob(new Blob([JSON.stringify({
         v: 5, stockV: 2, gradients: state.gradients,
-        paper: state.paper, paperStock: state.paperStock, sizesExtra: state.sizesExtra, matsExtra: state.matsExtra, cupPaper: state.cupPaper, proc: state.proc,
+        paper: state.paper, paperStock: state.paperStock, sizesExtra: state.sizesExtra, matsExtra: state.matsExtra, cupPaper: state.cupPaper, proc: state.proc, procHollowSynced: state.procHollowSynced,
         craftGrid: state.craftGrid, addon: state.addon,
         specOrder: state.specOrder, craftOrder: state.craftOrder, teaState: state.tea,
         tiers: D.tiers, invoices: D.invoices,
@@ -5350,6 +5452,7 @@
     if ($('#qContact')) $('#qContact').value = state.quote.contact || '';
     if ($('#qDesignName')) $('#qDesignName').value = state.quote.designName || '';
     if ($('#qTaxNo')) $('#qTaxNo').value = state.quote.buyerTaxNo || '';
+    if ($('#qMobile')) $('#qMobile').value = state.quote.mobile || '';
     if ($('#qAddr')) $('#qAddr').value = state.quote.buyerAddr || '';
     if ($('#qDate')) $('#qDate').value = state.quote.date || today();
     if ($('#qFreight')) $('#qFreight').value = state.quote.freight || '';
@@ -5577,7 +5680,7 @@
   var QUOTE_KEYS = ['specId', 'lining', 'qty', 'crafts', 'plateAmort', 'urgent', 'quoteTier', 'customPrice', 'quote', 'invoice', 'shipping', 'freightPay',
     'mode', 'tea', 'ocrText', 'custOcrText', 'quoteImg', '_no', '_noDate', 'paperSel'];
   var FP_KEYS = QUOTE_KEYS.filter(function (k) { return k !== '_no' && k !== '_noDate'; });
-  var COST_KEYS = ['cupPaper', 'gradients', 'paper', 'paperStock', 'sizesExtra', 'matsExtra', 'proc', 'craftGrid', 'addon', 'lead', 'shipGrid', 'wt', 'boxCfg',
+  var COST_KEYS = ['cupPaper', 'gradients', 'paper', 'paperStock', 'sizesExtra', 'matsExtra', 'proc', 'procHollowSynced', 'craftGrid', 'addon', 'lead', 'shipGrid', 'wt', 'boxCfg',
     'shipZones', 'customSpecs', 'customCrafts', 'specOrder', 'craftOrder', 'specHidden', 'specDims', 'params'];
   var D_KEYS = ['tea', 'company', 'tiers', 'invoices'];
 
@@ -5601,11 +5704,15 @@
         // 普通对象：旧单没有的项沿用现在的（以后新加的字段），数组和其它直接整个换
         state[k] = (isPlainObj(a) && isPlainObj(b)) ? Object.assign({}, a, clone(b)) : clone(b);
       });
+      // 旧报价快照没有中空杯加工费：按旧模型只算成型 + 印刷，不能套用今天的新费用。
+      state._legacyProcSnapshot = !!(snap.s.proc && !Object.prototype.hasOwnProperty.call(snap.s.proc, 'hollow'));
+      if (snap.s.proc && snap.s.procHollowSynced === undefined) state.procHollowSynced = false;
       D_KEYS.forEach(function (k) { if (snap.d && snap.d[k] !== undefined) D[k] = clone(snap.d[k]); });
       applySpecDims();
       return fn();
     } finally {
       COST_KEYS.forEach(function (k) { state[k] = keepS[k]; });
+      delete state._legacyProcSnapshot;
       D_KEYS.forEach(function (k) { D[k] = keepD[k]; });
       applySpecDims();
       VIEW.swap = false;
@@ -5661,6 +5768,7 @@
   /* 打开一张已保存的报价单：页面恢复成当时的内容，价格按当时的成本算 */
   function openRecord(rec, opt) {
     opt = opt || {};
+    quoteCustomerProfile = null;
     // 记住打开之前在做的内容：没保存的新单，或者一张改到一半的旧单（回来时接着改）
     if (!opt.noStash && (!VIEW.rec || VIEW.dirty)) {
       VIEW.stash = { inputs: clone(pick(state, QUOTE_KEYS)), rec: VIEW.dirty ? VIEW.rec : null };
@@ -6058,6 +6166,7 @@
       api('POST', '/api/erp', {
         customer: {
           name: cust, contact: String(q.contact || '').trim(),
+          mobile: String(q.mobile || '').trim(),
           receiveAddress: String(q.addr || '').trim(), saleMan: selectedSale
         },
         order: order,
@@ -6245,7 +6354,9 @@
 view: VIEW, api: api, openById: openById, saveQuote: saveQuote, renderBanner: renderBanner, costSnapshot: costSnapshot,
 switchPage: page, sync: sync,
 // 客户信息弹窗（客户跟进跳过来做报价时用，见文件末尾）
-openCustModal: openCustModal, confirmCust: confirmCust
+openCustModal: openCustModal, confirmCust: confirmCust,
+setCustomerProfile: function (profile) { quoteCustomerProfile = profile || null; renderQuoteCustomerCard(quoteCustomerProfile, quoteCustomerProfile ? 'profile' : 'quote'); },
+lookupCustomerProfile: lookupQuoteCustomer
   };
 })();
 /* ============================================================
@@ -6270,7 +6381,22 @@ openCustModal: openCustModal, confirmCust: confirmCust
     };
     var p = new URLSearchParams(location.search);
     var cust = (p.get('cust') || '').trim();
-    if (!cust || !A || !A.openCustModal || !A.confirmCust) return;
+    var profileToken = (p.get('profile') || '').trim();
+    if ((!cust && !profileToken) || !A || !A.openCustModal || !A.confirmCust) return;
+    var importedProfile = null;
+    if (profileToken && /^[a-z0-9-]{8,80}$/i.test(profileToken)) {
+      try {
+        var profileKey = 'pc_quote_customer_' + profileToken;
+        var profileText = localStorage.getItem(profileKey);
+        localStorage.removeItem(profileKey);
+        var profile = profileText ? JSON.parse(profileText) : null;
+        if (profile && Date.now() - Number(profile.ts || 0) < 10 * 60 * 1000 && (!cust || profile.name === cust)) {
+          importedProfile = profile;
+          if (!cust) cust = String(profile.name || '').trim();
+        }
+      } catch (e) { importedProfile = null; }
+    }
+    if (!cust) return;
     /* 清掉地址栏里的参数，刷新时不会反复带入 */
     if (history.replaceState) history.replaceState(null, '', location.pathname);
     if (A.switchPage) A.switchPage('quote');
@@ -6283,7 +6409,13 @@ openCustModal: openCustModal, confirmCust: confirmCust
     };
     fill('#qCustomer', cust);
     fill('#qContact', (p.get('contact') || '').trim());
+    if (importedProfile) {
+      fill('#qMobile', importedProfile.mobile || '');
+      fill('#qAddr', importedProfile.address || '');
+    }
     A.confirmCust();
+    if (importedProfile && A.setCustomerProfile) A.setCustomerProfile(importedProfile);
+    else if (A.lookupCustomerProfile) A.lookupCustomerProfile(cust, true);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initCrmLinks); else initCrmLinks();
 })();

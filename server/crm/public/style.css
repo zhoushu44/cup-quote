@@ -48,6 +48,8 @@ th { font-size: 12px; color: var(--ink3); font-weight: 500; }
 tbody tr:hover { background: var(--line2); cursor: pointer; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.wrap { white-space: normal; }
+th.copy-col, td.copy-col { width: 56px; text-align: center; }
+td.copy-col { padding-left: 4px; padding-right: 4px; }
 
 .tag { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 12px; line-height: 1.5; }
 .tag.overdue { background: var(--red-soft); color: var(--red); }

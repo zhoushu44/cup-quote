@@ -27,10 +27,11 @@
   </div>
   <div class="bar-right">
     <span class="dim" id="appVer" title="当前运行的版本" style="display:none"></span>
-    <span class="saved" id="saveState">已保存</span>
     <a class="link crm-link" id="btnCrm" href="/crm/" title="老客户返单提醒、跟进记录（需要登录）">客户跟进</a>
     <a class="link" id="btnStock" href="/stock/" title="开料纸库存：按张记，下单自动扣纸，缺纸一键生成补货清单">纸库存</a>
     <a class="link" id="btnSales" href="/sales/" title="业务员业绩：按下单ERP的生产单统计">业绩表</a>
+    <a class="link" id="btnSyncCenter" href="/sync/" title="统一同步 CRM、业绩和纸库存数据">统一同步</a>
+    <a class="link" id="btnSchedule" href="/schedule/" title="查看已下到印刷 ERP 的待排单，按盎司和工艺查看版面图；每5分钟自动刷新">排单</a>
     <button class="link" id="btnReset">重置</button>
   </div>
 </header>
@@ -201,6 +202,18 @@
         </div>
         <div class="box-body">
           <div class="saved-banner" id="savedBanner" style="display:none"></div>
+          <div class="quote-customer-card" id="quoteCustomerCard" style="display:none" aria-live="polite">
+            <div class="quote-customer-head">
+              <div><b id="quoteCustomerName"></b><span class="quote-customer-tag">客户档案</span></div>
+              <span class="dim" id="quoteCustomerOwner"></span>
+            </div>
+            <div class="quote-customer-grid">
+              <div><span>联系人</span><b id="quoteCustomerContact">—</b></div>
+              <div><span>电话</span><b id="quoteCustomerPhone">—</b></div>
+              <div class="quote-customer-address"><span>收货地址</span><b id="quoteCustomerAddress">—</b></div>
+            </div>
+            <div class="quote-customer-foot" id="quoteCustomerHint"></div>
+          </div>
           <div class="cust-bar" id="custBar" title="点这里填 / 改客户信息">
             <span class="cust-sum dim" id="custSummary">未填写客户信息（点右侧「客户」填写）</span>
             <span class="cust-go">客户信息 ›</span>
@@ -368,7 +381,7 @@
           <div class="grad-list" data-grad-list></div>
         </div>
         <div class="scroll"><table class="ct" id="procTable"></table></div>
-        <p class="tip">加工费是<b>除纸以外</b>的单价成本，随数量递减（开机损耗摊薄）。纸的成本在「纸」「纸杯」页按层算（单层一层、双层两层），不在这里重复计。档位与「工艺」页共用。</p>
+        <p class="tip">加工费是<b>除纸以外</b>的单价成本，随数量递减（开机损耗摊薄）。纸的成本在「纸」「纸杯」页按层算（单层一层、双层两层），不在这里重复计。<b>中空杯会在成型加工外再计一笔「中空杯加工」</b>，初始各档与成型加工相同，可单独改价；普通杯型不计这笔。档位与「工艺」页共用。</p>
       </div>
 
       <div class="card" id="costTabCraft" style="display:none">
@@ -581,7 +594,10 @@
       </div>
       <div class="mf2">
         <div class="mf"><label>联系人</label><input type="text" id="qContact" placeholder="姓名 电话"></div>
-        <div class="mf"><label>客户税号</label><input type="text" id="qTaxNo" placeholder="纳税人识别号（可空）" maxlength="20"></div>
+        <div class="mf"><label>联系电话</label><input type="text" id="qMobile" placeholder="手机 / 座机（可空）" maxlength="30"></div>
+      </div>
+      <div class="mf2">
+        <div class="mf" style="grid-column:1/-1"><label>客户税号</label><input type="text" id="qTaxNo" placeholder="纳税人识别号（可空）" maxlength="20"></div>
       </div>
       <div class="mf2">
         <div class="mf" style="grid-column:1/-1"><label>客户地址</label><input type="text" id="qAddr" placeholder="开票 / 收货地址（可空）"></div>
@@ -698,12 +714,6 @@
 <script src="assets/app.js?v=__V__&amp;rev=20261203-sale-memory"></script>
 </body>
 </html>
-
-
-
-
-
-
 
 
 

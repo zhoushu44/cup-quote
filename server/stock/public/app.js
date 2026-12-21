@@ -8,6 +8,7 @@ const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let rows = [];
+let PAPER_CATALOG = [];
 
 function toast(m) {
   const t = $('#toast'); t.textContent = m; t.classList.add('on');
@@ -47,6 +48,19 @@ async function load() {
   if (!r.ok) { $('#syncTip').textContent = '纸库存模块没有启动：' + (r.error || ''); return; }
   SRV_MATS = r.matNames || [];
   rows = r.list || [];
+  const sync = r.autoSync || {};
+  if (!sync.enabled) {
+    $('#syncTip').textContent = 'ERP 自动同步未配置';
+  } else if (sync.error) {
+    $('#syncTip').textContent = '统一同步每 5 分钟运行；上次失败：' + sync.error;
+  } else if (sync.lastAt && sync.lastResult) {
+    const x = sync.lastResult;
+    $('#syncTip').textContent = '统一同步每 5 分钟运行 · 最近 ' + new Date(sync.lastAt).toLocaleString('zh-CN', { hour12: false }) +
+      '：工单 ' + x.total + ' 张，新扣纸 ' + x.deducted + ' 张，已扣过跳过 ' + x.skipped + ' 张' + (x.voided ? '，作废 ' + x.voided + ' 张' : '');
+  } else {
+    $('#syncTip').textContent = '统一同步已开启：服务器每 5 分钟检查最近 7 天的组版工单';
+  }
+  PAPER_CATALOG = r.paperCatalog || [];
   const total = rows.reduce((s, x) => s + Math.round(x.qty), 0);
   const low = rows.filter(x => Math.round(x.qty) <= 0).length;
   $('#sumInfo').textContent = '共 ' + rows.length + ' 种纸' + (low ? '，' + low + ' 种缺货' : '');
@@ -61,8 +75,8 @@ async function load() {
       '<td>' + esc(matName(row.base)) + '</td><td>' + row.gsm + 'g</td><td>' + row.len + '×' + row.wid + '</td>' +
       '<td><input type="number" step="1" value="' + q + '" data-set="' + esc(row.key) + '" style="width:100px" title="直接改成实际数量"></td>' +
       '<td>' + st + '</td><td></td></tr>';
-  }).join('') || '<tr><td colspan="7" class="dim">还没有库存记录。点「同步 ERP 组版工单」扣掉已下达工单的用纸，或点「入库」登记现有库存。</td></tr>';
-  $('#baseList').innerHTML = rows.map(x => '<option value="' + esc(x.base) + '">').join('');
+  }).join('') || '<tr><td colspan="7" class="dim">还没有库存记录。点「入库」登记现有库存；ERP 组版工单会在后台自动同步。</td></tr>';
+  refreshManualChoices();
 }
 
 $('#tblStock').addEventListener('change', async e => {
@@ -73,35 +87,6 @@ $('#tblStock').addEventListener('change', async e => {
   const r = await api('POST', '/set', { base: row.base, gsm: row.gsm, len: row.len, wid: row.wid, qty: inp.value });
   if (!r.ok) { toast(r.error || '没改成'); return; }
   toast(matName(row.base) + ' ' + row.len + '×' + row.wid + ' ' + row.gsm + 'g → ' + Math.round(r.row.qty) + ' 张');
-  load();
-});
-
-/* 同步：弹窗选日期（从所选日期到今天），按单号去重不会重复扣 */
-function dstr(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
-$('#btnSync').addEventListener('click', () => {
-  const inp = $('#syncFrom');
-  if (!inp.value) inp.value = dstr(new Date(Date.now() - 7 * 86400000));   // 默认最近 7 天
-  $('#syncModalTip').textContent = '';
-  $('#syncModal').classList.add('on');
-});
-$$('#syncModal [data-days]').forEach(b => b.addEventListener('click', () => {
-  $('#syncFrom').value = dstr(new Date(Date.now() - Number(b.dataset.days) * 86400000));
-}));
-$('#syncCancel').addEventListener('click', () => $('#syncModal').classList.remove('on'));
-$('#syncModal').addEventListener('mousedown', e => { if (e.target.id === 'syncModal') $('#syncModal').classList.remove('on'); });
-$('#syncGo').addEventListener('click', async () => {
-  const from = $('#syncFrom').value;
-  if (!from) { $('#syncModalTip').textContent = '先选开始日期'; return; }
-  const days = Math.max(1, Math.ceil((Date.now() - new Date(from + 'T00:00:00').getTime()) / 86400000));
-  $('#syncModalTip').textContent = '正在同步 ' + from + ' 到今天组版下达的工单…';
-  $('#syncGo').disabled = true;
-  const r = await api('POST', '/sync-erp', { days: days });
-  $('#syncGo').disabled = false;
-  if (!r.ok) { $('#syncModalTip').textContent = '同步失败：' + (r.error || ''); return; }
-  const msg = '同步完成：组版工单 ' + r.total + ' 张，新扣纸 ' + r.deducted + ' 张，已扣过跳过 ' + r.skipped + ' 张' + (r.voided ? '，作废 ' + r.voided + ' 张' : '') +
-    (r.unmatched && r.unmatched.length ? '，识别不出 ' + r.unmatched.length + ' 张' : '');
-  $('#syncModalTip').textContent = msg;
-  $('#syncTip').textContent = dstr(new Date()) + ' 同步（自 ' + from + '）：新扣 ' + r.deducted + ' 张工单，跳过已扣 ' + r.skipped + ' 张';
   load();
 });
 
@@ -127,6 +112,62 @@ $('#btnMov').addEventListener('click', async () => {
   card.style.display = '';
 });
 
+/* 用量看板：按近7/30个自然日的真实扣纸流水汇总，辅助采购备纸。 */
+const usageNum = n => Math.round(Number(n) || 0).toLocaleString('zh-CN');
+const usageAvgNum = n => (Number(n) || 0).toLocaleString('zh-CN', { maximumFractionDigits: 1 });
+let usageDays = 7;
+let usageRequestSeq = 0;
+async function loadUsage(days) {
+  usageDays = days;
+  const requestSeq = ++usageRequestSeq;
+  $$('#usageModal [data-usage-days]').forEach(b => b.classList.toggle('on', Number(b.dataset.usageDays) === days));
+  $('#usageRange').textContent = '正在读取近 ' + days + ' 天用量…';
+  $('#usageTotal').textContent = '—';
+  $('#usageAvg').textContent = '—';
+  $('#usageKinds').textContent = '—';
+  $('#usageChart').innerHTML = '<div class="dim">正在读取用量…</div>';
+  $('#tblUsage tbody').innerHTML = '';
+  let r;
+  try { r = await api('GET', '/usage?days=' + days); }
+  catch (e) { r = { ok: false, error: e.message || '网络连接失败' }; }
+  if (requestSeq !== usageRequestSeq) return;
+  if (!r.ok) {
+    $('#usageRange').textContent = '用量数据读取失败：' + (r.error || '未知错误');
+    $('#usageChart').innerHTML = '<div class="dim">暂时无法读取用量，请稍后重试。</div>';
+    return;
+  }
+  $('#usageRange').textContent = r.from + ' 至 ' + r.to + ' · 按组版扣纸流水统计';
+  $('#usageTotal').textContent = usageNum(r.totalSheets) + ' 张';
+  $('#usageAvg').textContent = usageAvgNum(r.avgDaily) + ' 张/天';
+  const used = (r.papers || []).filter(p => p.sheets > 0);
+  $('#usageKinds').textContent = used.length + ' 种';
+  const daily = r.daily || [];
+  const max = Math.max(1, ...daily.map(d => Number(d.sheets) || 0));
+  $('#usageChart').innerHTML = daily.map(d => {
+    const value = Number(d.sheets) || 0;
+    const height = value ? Math.max(2, Math.round(value / max * 135)) : 0;
+    const label = String(d.date || '').slice(5);
+    return '<div class="usage-day" title="' + esc(d.date) + '：' + usageNum(value) + ' 张">' +
+      '<span class="usage-day-value">' + (value ? usageNum(value) : '') + '</span>' +
+      '<div class="usage-day-bar-wrap"><div class="usage-day-bar" style="height:' + height + 'px"></div></div>' +
+      '<span class="usage-day-label">' + esc(label) + '</span></div>';
+  }).join('') || '<div class="dim">暂无用量数据</div>';
+  $('#tblUsage tbody').innerHTML = (r.papers || []).map(p => {
+    const cover = p.coverDays == null ? '暂无近期用量' : (p.stock <= 0 ? '<span class="usage-low">库存不足</span>' : usageAvgNum(p.coverDays) + ' 天');
+    const restock = p.avgDaily > 0 ? usageNum(Math.ceil(Math.max(0, p.avgDaily * 7 - p.stock) / 1000) * 1000) + ' 张' : '暂无用量';
+    return '<tr><td>' + esc(p.name || matName(p.base) + ' ' + p.len + '×' + p.wid + ' ' + p.gsm + 'g') + '</td>' +
+      '<td>' + usageNum(p.sheets) + '</td><td>' + usageAvgNum(p.avgDaily) + '</td>' +
+      '<td>' + usageNum(p.stock) + '</td><td>' + cover + '</td><td>' + restock + '</td></tr>';
+  }).join('') || '<tr><td colspan="6" class="dim">当前没有库存记录</td></tr>';
+}
+$('#btnUsage').addEventListener('click', () => {
+  $('#usageModal').classList.add('on');
+  loadUsage(usageDays);
+});
+$$('#usageModal [data-usage-days]').forEach(b => b.addEventListener('click', () => loadUsage(Number(b.dataset.usageDays))));
+$('#usageClose').addEventListener('click', () => $('#usageModal').classList.remove('on'));
+$('#usageModal').addEventListener('mousedown', e => { if (e.target.id === 'usageModal') $('#usageModal').classList.remove('on'); });
+
 /* 入库 */
 /* 材质代码 ↔ 中文名双向解析（表单里填中文名也认） */
 function resolveBase(input) {
@@ -138,8 +179,68 @@ function resolveBase(input) {
   const byLocal = Object.keys(MAT_NAMES).filter(b => MAT_NAMES[b] === v || b === v)[0];
   return byLocal || v;                                 // 认不出就当自定义代码
 }
+function manualPaperRows() {
+  const byKey = {};
+  PAPER_CATALOG.concat(rows).forEach(x => {
+    if (!x || !x.base || !(Number(x.len) > 0) || !(Number(x.wid) > 0) || !(Number(x.gsm) > 0)) return;
+    const key = [x.base, Math.round(Number(x.len)), Math.round(Number(x.wid)), Math.round(Number(x.gsm))].join('|');
+    byKey[key] = { base: x.base, len: Math.round(Number(x.len)), wid: Math.round(Number(x.wid)), gsm: Math.round(Number(x.gsm)) };
+  });
+  return Object.keys(byKey).map(k => byKey[k]);
+}
+function setDatalistOptions(list, values, labelOf) {
+  list.innerHTML = values.map(x => '<option value="' + esc(x.value) + '">' + esc(labelOf(x)) + '</option>').join('');
+}
+function refreshManualChoices() {
+  const base = $('#inBase'), size = $('#inSize'), gsm = $('#inGsm');
+  const selectedBase = base.value, selectedSize = size.value;
+  const papers = manualPaperRows();
+  const known = {};
+  SRV_MATS.forEach(x => { if (x && x.base) known[x.base] = x.name || x.base; });
+  Object.keys(MAT_NAMES).forEach(x => { if (!known[x]) known[x] = MAT_NAMES[x]; });
+  papers.forEach(x => { if (!known[x.base]) known[x.base] = x.base; });
+  const bases = Object.keys(known).filter(b => papers.some(x => x.base === b)).sort((a, b) => known[a].localeCompare(known[b], 'zh-CN'));
+  setDatalistOptions($('#baseList'), bases.map(value => ({ value: value })), x => known[x.value] === x.value ? x.value : known[x.value] + '（' + x.value + '）');
+  $('#manualTip').textContent = bases.length
+    ? '手动入库：材质、尺寸、克重可从下拉建议选择，也可以直接输入新值；尺寸格式如 850×530。'
+    : '手动入库：可直接输入材质、尺寸和克重，尺寸格式如 850×530。';
+  if (resolveBase(selectedBase)) {
+    refreshManualSizes();
+    const hasSize = Array.from($('#sizeList').options).some(x => x.value === selectedSize && x.value);
+    if (hasSize) {
+      size.value = selectedSize;
+      refreshManualGsms();
+      return;
+    }
+  } else {
+    setDatalistOptions($('#sizeList'), [], x => x.label);
+  }
+  setDatalistOptions($('#gsmList'), [], x => x.label);
+}
+function refreshManualSizes() {
+  const base = resolveBase($('#inBase').value);
+  const sizes = {};
+  manualPaperRows().filter(x => x.base === base).forEach(x => { sizes[x.len + '|' + x.wid] = { value: x.len + '|' + x.wid, len: x.len, wid: x.wid }; });
+  const values = Object.keys(sizes).map(k => sizes[k]).sort((a, b) => b.len - a.len || b.wid - a.wid);
+  setDatalistOptions($('#sizeList'), values.map(x => ({ value: x.len + '×' + x.wid })), x => x.value);
+  setDatalistOptions($('#gsmList'), [], x => x.value);
+}
+function refreshManualGsms() {
+  const base = resolveBase($('#inBase').value), size = parseManualSize($('#inSize').value);
+  const gsms = {};
+  if (size) manualPaperRows().filter(x => x.base === base && x.len === size[0] && x.wid === size[1])
+    .forEach(x => { gsms[x.gsm] = true; });
+  setDatalistOptions($('#gsmList'), Object.keys(gsms).map(value => ({ value: value })), x => x.value + ' g');
+}
+function parseManualSize(value) {
+  const parts = String(value || '').trim().split(/[×xX*]/).map(s => Math.round(Number(s.trim())) || 0);
+  return parts.length === 2 && parts[0] > 0 && parts[1] > 0 ? parts : null;
+}
+$('#inBase').addEventListener('input', refreshManualSizes);
+$('#inSize').addEventListener('input', refreshManualGsms);
 function openAdd() {
   $('#addModal').classList.add('on');
+  refreshManualChoices();
   /* 缺纸的行 → 整张补货清单（张数按 1000 整数预填）；没有缺纸行则显示手动填一行 */
   const low = rows.filter(x => Math.round(x.qty) < 0);
   const listBox = $('#reorderList'), tb = $('#tblPick tbody');
@@ -149,7 +250,7 @@ function openAdd() {
     manualTip.style.display = ''; manualForm.style.display = '';
     return;
   }
-  manualTip.style.display = 'none'; manualForm.style.display = 'none';
+  manualTip.style.display = ''; manualForm.style.display = '';
   listBox.style.display = '';
   tb.innerHTML = low.map(row => {
     const lack = -Math.round(row.qty);
@@ -165,46 +266,53 @@ $('#btnAdd').addEventListener('click', openAdd);
 $('#inCancel').addEventListener('click', () => $('#addModal').classList.remove('on'));
 $('#addModal').addEventListener('mousedown', e => { if (e.target.id === 'addModal') $('#addModal').classList.remove('on'); });
 
-/* 确认入库：清单模式 → 逐行入库（跳过 0/空行）；手动模式 → 单行 */
+/* 确认入库：可以同时处理补货清单和一条手动入库 */
 $('#inOk').addEventListener('click', async () => {
   const listMode = $('#reorderList').style.display !== 'none';
-  const ref = $('#inRef').value.trim() || (listMode ? '按补货清单入库' : '');
+  const ref = $('#inRef').value.trim();
+  const items = [];
   if (listMode) {
     const inputs = $$('#tblPick input[data-in]');
-    const items = [];
     inputs.forEach(inp => {
       const n = Math.round(Number(inp.value)) || 0;
       if (!(n > 0)) return;
       const row = rows.filter(x => x.key === inp.dataset.in)[0];
       if (row) items.push({ base: row.base, gsm: row.gsm, len: row.len, wid: row.wid, sheets: n });
     });
-    if (!items.length) { toast('张数都填的 0，没有要入库的'); return; }
-    let doneN = 0, lastRow = null;
-    for (const it of items) {
-      const r = await api('POST', '/add', { base: it.base, gsm: it.gsm, len: it.len, wid: it.wid, sheets: it.sheets, ref: ref });
-      if (!r.ok) { toast(matName(it.base) + ' 入库失败：' + (r.error || '')); continue; }
-      doneN++; lastRow = r.row;
-    }
-    if (doneN) {
-      toast('已按清单入库 ' + doneN + ' 种纸' + (lastRow ? '，最后一种现有 ' + Math.round(lastRow.qty) + ' 张' : ''));
-      $('#addModal').classList.remove('on');
-      $('#inRef').value = '';
-      load();
-    }
-    return;
   }
-  /* 手动单行 */
-  const base = resolveBase($('#inBase').value);
-  const gsm = Math.round(Number($('#inGsm').value)) || 0;
-  const size = ($('#inSize').value || '').split(/[×x*]/).map(s => Math.round(Number(s.trim())) || 0);
-  const sheets = Math.round(Number($('#inSheets').value)) || 0;
-  if (!(gsm > 0) || size.length !== 2 || !(size[0] > 0) || !(size[1] > 0) || !(sheets > 0)) { toast('克重 / 开料 / 张数都要填对'); return; }
-  const r = await api('POST', '/add', { base: base, gsm: gsm, len: size[0], wid: size[1], sheets: sheets, ref: $('#inRef').value.trim() });
-  if (!r.ok) { toast(r.error || '入库失败'); return; }
-  toast('已入库 ' + sheets + ' 张 → 现有 ' + Math.round(r.row.qty) + ' 张');
-  $('#addModal').classList.remove('on');
-  $('#inGsm').value = ''; $('#inSize').value = ''; $('#inSheets').value = ''; $('#inRef').value = '';
-  load();
+  const manualTouched = $('#inBase').value || $('#inSize').value || $('#inGsm').value || $('#inSheets').value;
+  if (manualTouched || !listMode) {
+    const base = resolveBase($('#inBase').value);
+    const size = parseManualSize($('#inSize').value);
+    const gsm = Math.round(Number($('#inGsm').value)) || 0;
+    const sheets = Math.round(Number($('#inSheets').value)) || 0;
+    if (!base || !size || !(gsm > 0) || !(sheets > 0)) {
+      toast('请选择材质、开料尺寸、克重，并填写大于 0 的张数'); return;
+    }
+    items.push({ base: base, gsm: gsm, len: Math.max(size[0], size[1]), wid: Math.min(size[0], size[1]), sheets: sheets });
+  }
+  if (!items.length) { toast(listMode ? '张数都填的 0，没有要入库的' : '请填写手动入库信息'); return; }
+  $('#inOk').disabled = true;
+  let doneN = 0, failed = [];
+  try {
+    for (const it of items) {
+      let r;
+      try {
+        r = await api('POST', '/add', { base: it.base, gsm: it.gsm, len: it.len, wid: it.wid, sheets: it.sheets,
+          ref: ref || (listMode ? '按补货清单入库' : '手动入库') });
+      } catch (e) { r = { ok: false, error: e.message || '网络连接失败' }; }
+      if (!r.ok) { failed.push(matName(it.base) + '：' + (r.error || '入库失败')); continue; }
+      doneN++;
+    }
+  } finally { $('#inOk').disabled = false; }
+  if (doneN) {
+    toast('入库完成 ' + doneN + ' 项' + (failed.length ? '，失败 ' + failed.length + ' 项' : ''));
+    $('#addModal').classList.remove('on');
+    $('#inBase').value = ''; $('#inSize').value = ''; $('#inGsm').value = ''; $('#inSheets').value = ''; $('#inRef').value = '';
+    refreshManualChoices();
+    load();
+  } else if (failed.length) toast(failed.join('；'));
 });
 
 load();
+setInterval(load, 10 * 60 * 1000);

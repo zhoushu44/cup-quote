@@ -184,6 +184,19 @@ table.ct td.box-cell {
 .cust-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cust-go { flex: none; color: var(--ac); font-size: 11px; }
 
+/* 报价前核对客户档案：和客户摘要区分展示，长地址换行 */
+.quote-customer-card { margin-bottom: 8px; padding: 9px 11px; border: 1px solid #e8d7cc; border-radius: 8px; background: #fffaf7; }
+.quote-customer-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.quote-customer-head > span { margin-left: auto; }
+.quote-customer-tag { display: inline-block; margin-left: 7px; padding: 0 6px; border-radius: 9px; color: var(--ac); background: var(--ac-soft); font-size: 10px; }
+.quote-customer-grid { display: grid; grid-template-columns: minmax(120px, .8fr) minmax(150px, .9fr) minmax(240px, 2fr); gap: 8px 16px; margin-top: 7px; }
+.quote-customer-grid > div { min-width: 0; }
+.quote-customer-grid span { display: block; color: var(--ink3); font-size: 10px; }
+.quote-customer-grid b { display: block; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
+.quote-customer-address b { line-height: 1.45; }
+.quote-customer-foot { margin-top: 5px; color: var(--ink3); font-size: 10.5px; }
+@media (max-width: 720px) { .quote-customer-grid { grid-template-columns: 1fr 1fr; } .quote-customer-address { grid-column: 1 / -1; } }
+
 /* ---------- 结构 ---------- */
 .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .chips button {

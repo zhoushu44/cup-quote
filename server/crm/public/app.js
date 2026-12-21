@@ -104,13 +104,13 @@ async function enter(user) {
   $('#meInfo').textContent = me.name + (isAdmin() ? ' · 主管' : ' · 业务员（只看自己名下）');
   /* 业务员：没有设置页、不能同步 ERP、不能换业务员 */
   $('#tabs [data-page=settings]').style.display = isAdmin() ? '' : 'none';
-  $('#btnSync').style.display = isAdmin() ? '' : 'none';
   $$('.filters [data-f=sale], #logSale, #scSale').forEach(s => {
     s.value = isAdmin() ? '' : me.saleMan; s.disabled = !isAdmin(); s.style.display = isAdmin() ? '' : 'none';
   });
   $$('.only-mine').forEach(x => x.remove());
   if (!isAdmin()) $$('.filters[data-view]').forEach(f => f.insertAdjacentHTML('afterbegin', '<span class="dim only-mine">我的客户</span>'));
   LIST_PAGES.forEach(v => { state[v].page = 1; });
+  pollAttempts = 0;
   pollSync().then(() => loadOverview()).then(keyPreview);
   go('overview');
 
@@ -206,6 +206,8 @@ LIST_PAGES.forEach(v => {
   const tbl = $('#page-' + v).querySelector('[data-t=list]');
   tbl.addEventListener('click', e => {
     const tr = e.target.closest('tr[data-id]');
+    const copy = e.target.closest('.copy-name');
+    if (copy) { e.stopPropagation(); copyCustomerName(copy.dataset.name); return; }
     /* 点在下拉上不算点开客户 */
     if (tr && !e.target.closest('.follow-pick')) openCustomer(tr.dataset.id);
   });
@@ -242,6 +244,28 @@ function followCell(x) {
   return head + pick + (x.note ? '<div class="dim">' + esc(x.note) + '</div>' : '');
 }
 
+/* 点击名单里的按钮，仅复制当前客户姓名，不打开详情抽屉 */
+async function copyCustomerName(name) {
+  const text = String(name || '').trim();
+  if (!text) return toast('客户姓名为空');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return toast('已复制客户姓名：' + text);
+    }
+  } catch (_) { /* 非安全来源或浏览器拒绝时，尝试传统复制方式 */ }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch (_) { copied = false; }
+  ta.remove();
+  toast(copied ? '已复制客户姓名：' + text : '复制失败，请检查浏览器权限');
+}
+
 async function loadList(v, pageNum) {
   const box = $('#page-' + v);
   pageNum = Math.max(1, pageNum || 1);
@@ -255,11 +279,12 @@ async function loadList(v, pageNum) {
     '<td>' + esc(x.saleMan || '—') + '</td>' +
     '<td><span class="tag ' + STATUS[x.status].cls + '">' + statusText(x) + '</span></td>' +
     '<td class="dim">' + cycleText(x) + '</td>' +
-    '<td class="num">' + x.n12 + ' 单 · ' + yuan(x.money12) + '</td>' +
-    '<td class="dim">' + (x.lastTime ? md(x.lastTime) + ' ' + esc(x.lastProduct) + ' ×' + x.lastQty : '—') + '</td>' +
-    '<td class="dim">' + esc((x.topProds || []).join('、')) + '</td>' +
-    '<td class="wrap" style="max-width:220px">' + followCell(x) + '</td></tr>').join('')
-    : '<tr><td colspan="8" class="dim">没有符合条件的客户</td></tr>';
+     '<td class="num">' + x.n12 + ' 单 · ' + yuan(x.money12) + '</td>' +
+     '<td class="dim">' + (x.lastTime ? md(x.lastTime) + ' ' + esc(x.lastProduct) + ' ×' + x.lastQty : '—') + '</td>' +
+     '<td class="dim">' + esc((x.topProds || []).join('、')) + '</td>' +
+     '<td class="copy-col"><button type="button" class="btn sm copy-name" data-name="' + esc(x.name) + '" title="复制客户姓名" aria-label="复制客户姓名：' + esc(x.name) + '">复制</button></td>' +
+     '<td class="wrap" style="max-width:220px">' + followCell(x) + '</td></tr>').join('')
+     : '<tr><td colspan="9" class="dim">没有符合条件的客户</td></tr>';
   const last = Math.max(1, Math.ceil(r.total / state[v].size));
   box.querySelector('[data-t=count]').textContent = '共 ' + r.total + ' 个';
   box.querySelector('[data-t=pg]').textContent = pageNum + ' / ' + last;
@@ -355,7 +380,7 @@ async function openCustomer(id) {
   const f = c.follow;
   const history = f && f.history.length ? '<div class="dim" style="margin-top:6px">跟进记录：<br>' +
     f.history.slice(0, 6).map(h => esc(fmtTs(h.ts) + '　' + h.by + ' · ' + (RESULT[h.result] ? RESULT[h.result].name : h.result) + (h.note ? '：' + h.note : ''))).join('<br>') + '</div>' : '';
-  /* 去报价系统给他做报价：带上客户名和联系人，报价页面会自动填好 */
+  /* 去报价系统给他做报价：带上客户名和联系人，电话号码和地址用临时档案交接 */
   const quoteUrl = '/?cust=' + encodeURIComponent(c.name) + (c.linkman ? '&contact=' + encodeURIComponent(c.linkman) : '');
   $('#drawer').innerHTML =
     '<button class="close" id="btnClose">×</button>' +
@@ -375,10 +400,23 @@ async function openCustomer(id) {
       '<div style="display:flex;align-items:center;gap:16px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line2)">' +
         '<label class="dim"><input type="checkbox" id="cExcl"' + (c.excl ? ' checked' : '') + '> 不做营销（同行 / 内部账号 / 已关门），从所有名单里隐藏</label>' +
         '<button class="btn sm" id="btnSaveNote" style="margin-left:auto">只保存备注</button></div></div>' +
-    '<div class="card"><h3>历史订单 <span class="dim">划掉的是不算数的单（作废等）</span></h3>' +
-      (rows ? '<table><thead><tr><th>单号</th><th>下单时间</th><th>产品</th><th class="num">数量</th><th class="num">金额</th><th>进度</th></tr></thead><tbody>' + rows + '</tbody></table>'
-        : '<div class="dim">没有订单</div>') + '</div>';
+     '<div class="card"><h3>历史订单 <span class="dim">划掉的是不算数的单（作废等）</span></h3>' +
+       (rows ? '<table><thead><tr><th>单号</th><th>下单时间</th><th>产品</th><th class="num">数量</th><th class="num">金额</th><th>进度</th></tr></thead><tbody>' + rows + '</tbody></table>'
+         : '<div class="dim">没有订单</div>') + '</div>';
   $('#drawer').classList.add('on'); $('#mask').classList.add('on');
+  /* 电话、地址不放进 URL：临时写入同源 localStorage，用一次性随机键交给报价页读取。 */
+  $('#drawer .quote-link').onclick = function () {
+    try {
+      const token = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+      localStorage.setItem('pc_quote_customer_' + token, JSON.stringify({
+        ts: Date.now(), name: c.name || '', linkman: c.linkman || '', mobile: c.mobile || '',
+        address: c.addr || '', saleMan: c.saleMan || ''
+      }));
+      const target = new URL(quoteUrl, location.origin);
+      target.searchParams.set('profile', token);
+      this.href = target.pathname + target.search;
+    } catch (e) { /* 存储不可用时仍可按原路径带入姓名和联系人 */ }
+  };
   $('#btnClose').onclick = closeDrawer;
   $('#btnSaveNote').onclick = () => saveNote(c.id);
   $$('#drawer [data-result]').forEach(b => { b.onclick = () => doFollow(c.id, b.dataset.result, $('#cNote').value); });
@@ -518,7 +556,7 @@ async function loadSettings() {
   fillSettings();
   const e = r.erp || {};
   $('#erpUrl').value = e.url || ''; $('#erpUser').value = e.user || ''; $('#erpPass').value = '';
-  showSync(r.sync); showMeta(r.meta);
+  showSync(r.sync, r.meta); showMeta(r.meta);
   loadUsers();
   keyPreview();
 }
@@ -584,16 +622,16 @@ async function loadUsers() {
   if (r.ok) renderUsers(r.users);
 }
 
-/* ---------------- 同步（主管） ---------------- */
-let lastMeta = null, needReload = false, polling = false;
-function showSync(j) {
-  /* 服务重启后内存里的同步过程就没了，这时至少告诉用户手上的数据是哪次同步的 */
-  $('#syncLog').textContent = j && j.log ? j.log
-    : lastMeta && lastMeta.ts ? '当前数据来自 ' + fmtTs(lastMeta.ts) + ' 的同步（服务重启后不保留过程记录）' : '（还没同步过）';
-  $('#btnSync').disabled = !!(j && j.running); $('#btnSync2').disabled = !!(j && j.running);
+/* ---------------- 统一同步状态（只读） ---------------- */
+let needReload = false, polling = false, pollAttempts = 0;
+const MAX_SYNC_POLLS = 120;                 // 运行中最多检查 3 分钟，避免异常状态造成无限请求
+function showSync(j, m) {
+  const status = j && j.running ? '统一同步正在运行'
+    : j && j.error ? '最近一次统一同步失败：' + j.error : '统一同步当前未运行';
+  const updated = m && m.ts ? '最近数据时间：' + fmtTs(m.ts) : '尚无同步数据';
+  $('#syncLog').textContent = status + '；' + updated;
 }
 function showMeta(m) {
-  lastMeta = m || {};
   $('#metaInfo').textContent = m && m.ts ? '数据：' + fmtTs(m.ts) + '　' + m.customers + ' 客户 / ' + m.orders + ' 订单' : '还没有数据';
 }
 async function pollSync() {
@@ -602,23 +640,17 @@ async function pollSync() {
   try {
     const r = await api('GET', '/api/meta');
     if (!r.ok) { polling = false; return; }
-    lastMeta = r.meta; showMeta(r.meta);
-    if (isAdmin()) showSync(r.sync);
+    showMeta(r.meta);
+    if (isAdmin()) showSync(r.sync, r.meta);
     if (r.sync.running) again = true;
     else if (r.sync.error && needReload) toast('同步失败：' + r.sync.error);
     else if (needReload) { toast('同步完成'); loadOverview(); }
     needReload = r.sync.running;
   } catch (e) { /* 网络抖动，下次再看 */ }
   polling = false;
-  if (again) setTimeout(pollSync, 1500);
+  if (again && ++pollAttempts < MAX_SYNC_POLLS) setTimeout(pollSync, 1500);
+  else if (!again) pollAttempts = 0;
 }
-async function startSync() {
-  const r = await api('POST', '/api/sync');
-  if (!r.ok) return toast(r.error || '启动失败');
-  needReload = true; showSync({ running: true, log: '正在连接 ERP…' }); pollSync();
-}
-$('#btnSync').addEventListener('click', startSync);
-$('#btnSync2').addEventListener('click', startSync);
 
 /* ---------------- 启动 ---------------- */
 (async () => {

@@ -162,7 +162,7 @@ let B, ENV;
     ok('跟别人的客户 → 403', (await sale.j('POST', '/api/crm/follow', { id: notMine.id, result: 'later' })).status === 403);
     ok('业务员不能改规则', (await sale.j('POST', '/api/crm/settings', {})).status === 403);
     ok('业务员不能管账号', (await sale.j('GET', '/api/crm/users')).status === 403);
-    ok('业务员不能同步 ERP', (await sale.j('POST', '/api/crm/sync')).status === 403);
+    ok('旧CRM同步入口已停用', (await sale.j('POST', '/api/crm/sync')).status === 410);
     ok('业务员看不到 ERP 配置', (await sale.j('GET', '/api/crm/meta')).j.erp === null);
     const mine = sd.rows.find(x => x.id !== T.id);
     ok('业务员跟自己的客户', (await sale.j('POST', '/api/crm/follow', { id: mine.id, result: 'ordered', note: '自测：已下单' })).j.ok);

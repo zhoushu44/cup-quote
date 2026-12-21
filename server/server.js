@@ -21,16 +21,22 @@ const ROOT = process.env.ROOT || (fs.existsSync(path.join(__dirname, '..', 'publ
 const QDIR = path.join(DATA, 'q');
 const MAX_BODY = 20 * 1024 * 1024;      // 版面图压缩后约 0.2~1MB，留足余量
 const LIST_MAX = 30;
+const syncModule = require('./sync');
 
 /* ---------- 客户跟进模块：页面在 /crm/，接口在 /api/crm/*，数据在 DATA/crm/ ----------
  * ERP 账号用同一个 DATA/erp.json，和报价系统共用一份。模块起不来也不影响报价。 */
 const CRM_WEB = '/crm';
 const CRM_API = '/api/crm/';
+const SYNC_WEB = '/sync';
+const SYNC_API = '/api/sync/';
 const crm = require('./crm');
 let crmApi = null;
+let crmSync = null;
 try {
-  const c = crm.mount({ data: path.join(DATA, 'crm'), erpData: DATA });
+  const c = crm.mount({ data: path.join(DATA, 'crm'), erpData: DATA,
+    onErpConfig: config => erp.writeCfg(DATA, { url: config.url, user: config.user, pass: config.pass }) });
   crmApi = c.handleApi;
+  crmSync = c;
   console.log('客户跟进：客户 ' + c.customers + ' 个，订单 ' + c.orders + ' 条');
 } catch (e) {
   console.error('客户跟进模块没有启动（报价功能不受影响）：', e.message);
@@ -41,15 +47,32 @@ try {
 const STOCK_API = '/api/stock/';
 const STOCK_WEB = '/stock';
 const SALES_WEB = '/sales';
+const SCHEDULE_WEB = '/schedule';
 const stockMod = require('./stock');
+const scheduleMod = require('./schedule');
 function num(v) { const n = parseFloat(v); return isFinite(n) ? n : 0; }
 let stockApi = null;
+let stockSync = null;
 try {
   const specs = require(path.join(ROOT, 'assets', 'data.js')) && null;
 } catch (e) { /* data.js 是浏览器脚本，不能 require，杯型表从下面 SPECS 来 */ }
 /* 杯型尺寸表：从 index.html 引的 data.js 里抽不出来（浏览器脚本），这里内置常用字段，
    同步估算时只用「盎司 + 上口/下口/高」，与 assets/data.js 的 specs 保持同步（脚本校验会比对） */
 const STOCK_SPECS = loadSpecsForStock();
+function loadPaperCatalogForStock() {
+  try {
+    const src = fs.readFileSync(path.join(ROOT, 'assets', 'data.js'), 'utf8');
+    const window = {};
+    new Function('window', src)(window);
+    return ((window.PC_DATA || {}).paperStock || []).map(p => ({
+      base: p.base || 'cupstock', len: num(p.len), wid: num(p.wid), gsm: num(p.gsm)
+    })).filter(p => p.base && p.len > 0 && p.wid > 0 && p.gsm > 0);
+  } catch (e) {
+    console.error('纸库存：纸张目录读不到（手动入库选项受限）：', e.message);
+    return [];
+  }
+}
+const STOCK_PAPER_CATALOG = loadPaperCatalogForStock();
 function loadSpecsForStock() {
   try {
     const src = fs.readFileSync(path.join(ROOT, 'assets', 'data.js'), 'utf8');
@@ -69,6 +92,7 @@ try {
   const s = stockMod.mount({
     data: DATA,
     specs: STOCK_SPECS,
+    paperCatalog: STOCK_PAPER_CATALOG,
     matName: function (base) { return base; },
     startN: 8,
     /* 纸库存按「组版下达」工单扣：拉 ERP 生产单办公台最近 N 天的工单
@@ -158,10 +182,12 @@ try {
     }
   });
   stockApi = s.handleApi;
+  stockSync = s;
   console.log('纸库存：已启动（数据在 ' + path.join(DATA, 'stock') + '）');
 } catch (e) {
   console.error('纸库存模块没有启动（报价功能不受影响）：', e.message);
 }
+const scheduleBoard = scheduleMod.mount({ data: DATA, erp: erp });
 
 fs.mkdirSync(QDIR, { recursive: true });
 
@@ -235,7 +261,13 @@ function search(q) {
 
 /* ---------- 业务员业绩（按下单ERP成功的报价单统计） ----------
  * month = 'YYYY-MM'：只统计这个月下的单；空 = 全部。
- * 老报价单的 erp 里没有 saleMan 时，用报价单里记的业务员字段（inputs.quote.saleMan）或归「（未填）」 */
+ * 老报价单的 erp 里没有 saleMan 时，用报价单里记的业务员字段（inputs.quote.saleMan），仍为空就归老板娘。 */
+const UNASSIGNED = '（未填业务员）';
+const OWNER_SALEMAN = '吴巧红';
+function salesManOrOwner(value) {
+  const name = String(value || '').trim();
+  return !name || name === UNASSIGNED ? OWNER_SALEMAN : name;
+}
 function salesReport(month) {
   const byMan = {};                // 业务员 → {orders, qty, money, products:{}}
   const details = [];
@@ -249,19 +281,21 @@ function salesReport(month) {
     const d = new Date(ts);
     const ym = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
     if (month && ym !== month) continue;
-    const man = String(erp.saleMan || (rec.data.inputs && rec.data.inputs.quote && rec.data.inputs.quote.saleMan) || '').trim() || '（未填业务员）';
+    const rawMan = String(erp.saleMan || (rec.data.inputs && rec.data.inputs.quote && rec.data.inputs.quote.saleMan) || '').trim();
+    const man = salesManOrOwner(rawMan);
     const qty = Number(erp.qty) || Number(rec.qty) || 0;
     const money = Number(erp.money) || Number(rec.total) || 0;
     const product = String(erp.product || rec.spec || '');
-    const row = byMan[man] || (byMan[man] = { saleMan: man, orders: 0, qty: 0, money: 0, products: {} });
+    const row = byMan[man] || (byMan[man] = { saleMan: man, orders: 0, qty: 0, money: 0, attrOrders: 0, attrMoney: 0, products: {} });
     row.orders++; row.qty += qty; row.money += money;
+    if (!rawMan || rawMan === UNASSIGNED) { row.attrOrders++; row.attrMoney += money; }
     row.products[product] = (row.products[product] || 0) + qty;
-    details.push({ ts: ts, date: ymdDash(d), saleMan: man, no: rec.no, erpCode: erp.code, name: erp.name || '', product: product, qty: qty, money: money, customer: rec.cust || '' });
+    details.push({ ts: ts, date: ymdDash(d), saleMan: man, attr: rawMan && rawMan !== UNASSIGNED ? '' : 'owner', no: rec.no, erpCode: erp.code, name: erp.name || '', product: product, qty: qty, money: money, customer: rec.cust || '' });
   }
   const list = Object.values(byMan).sort((a, b) => b.money - a.money);
   details.sort((a, b) => b.ts - a.ts);
-  const total = { orders: 0, qty: 0, money: 0 };
-  list.forEach(r => { total.orders += r.orders; total.qty += r.qty; total.money += r.money; });
+  const total = { orders: 0, qty: 0, money: 0, attrOrders: 0, attrMoney: 0 };
+  list.forEach(r => { total.orders += r.orders; total.qty += r.qty; total.money += r.money; total.attrOrders += r.attrOrders; total.attrMoney += r.attrMoney; });
   /* 有数据的月份清单（给页面下拉用） */
   const months = {};
   for (const f of fs.readdirSync(QDIR)) {
@@ -285,7 +319,7 @@ function ymdMonth(d) { d = d || new Date(); return d.getFullYear() + '-' + Strin
  * 同步某月：有缓存 → 只拉 id > lastId 的新单（翻页从第 1 页起，遇到 id ≤ lastId 就停，几秒钟）；
  *           没缓存 → 拉整月（翻到这个月之前就停）。
  * ERP 列表接口不支持按月过滤，只能按 id 倒序翻页 + createTime 过滤。
- * 作废单（voidFlag=1）不算；业务员为空的归「（未填业务员）」。 */
+ * 作废单（voidFlag=1）不算。业务员栏为空的单只在报表里归到老板娘吴巧红，不回写 ERP 原单。 */
 const SALES_DIR = path.join(DATA, 'sales');
 const salesCacheFile = month => path.join(SALES_DIR, 'erp-' + month + '.json');
 function readSalesCache(month) {
@@ -305,18 +339,36 @@ function salesErpMonths() {
   } catch (e) { /* 没缓存目录 */ }
   return out.sort().reverse();
 }
+/* ---------- 未填业务员统一归老板娘 ----------
+ * ERP 原单和报价系统历史数据均不回写，只在报表展示时把空白业务员归到吴巧红。 */
+function attributeSales(all) {
+  all.forEach(r => {
+    const raw = String(r.saleManRaw || r.saleMan || '').trim();
+    r.saleMan = salesManOrOwner(raw);
+    r.attr = raw && raw !== UNASSIGNED ? '' : 'owner';
+  });
+  return all;
+}
 /* 把明细列表汇总成报表 */
 function summarizeSales(month, details, extra) {
   const byMan = {};
   details.forEach(d => {
-    const r = byMan[d.saleMan] || (byMan[d.saleMan] = { saleMan: d.saleMan, orders: 0, qty: 0, money: 0, products: {} });
+    const rawMan = String(d.saleMan || '').trim();
+    const saleMan = salesManOrOwner(rawMan);
+    const attributed = !!d.attr || !rawMan || rawMan === UNASSIGNED;
+    const r = byMan[saleMan] || (byMan[saleMan] = { saleMan: saleMan, orders: 0, qty: 0, money: 0, attrOrders: 0, attrMoney: 0, products: {} });
     r.orders++; r.qty += d.qty; r.money += d.money;
+    if (attributed) { r.attrOrders++; r.attrMoney += d.money; }
     r.products[d.product] = (r.products[d.product] || 0) + d.qty;
   });
   const list = Object.values(byMan).sort((x, y) => y.money - x.money);
-  const t = { orders: 0, qty: 0, money: 0 };
-  list.forEach(r => { t.orders += r.orders; t.qty += r.qty; t.money += r.money; });
-  return Object.assign({ month: month, source: 'erp', list: list, total: t, details: details.sort((x, y) => y.ts - x.ts).slice(0, 3000) }, extra || {});
+  const t = { orders: 0, qty: 0, money: 0, attrOrders: 0, attrMoney: 0 };
+  list.forEach(r => { t.orders += r.orders; t.qty += r.qty; t.money += r.money; t.attrOrders += r.attrOrders; t.attrMoney += r.attrMoney; });
+  const visibleDetails = details.map(d => {
+    const rawMan = String(d.saleMan || '').trim();
+    return !rawMan || rawMan === UNASSIGNED ? Object.assign({}, d, { saleMan: OWNER_SALEMAN, attr: 'owner' }) : d;
+  }).sort((x, y) => y.ts - x.ts).slice(0, 3000);
+  return Object.assign({ month: month, source: 'erp', list: list, total: t, details: visibleDetails }, extra || {});
 }
 const erpTs = x => new Date(String(x.createTime || '').replace(' ', 'T')).getTime();
 const erpRow = x => ({
@@ -326,6 +378,113 @@ const erpRow = x => ({
 });
 /* 拉某个月的 ERP 单（增量：有缓存只拉新的），返回 { added, scanned, fresh } */
 let salesSyncState = null;
+let salesUnifiedPromise = null;
+/* 同一个月的同步只允许有一个 Promise；手动同步和统一同步都走这里。 */
+const salesMonthLocks = new Map();
+
+function salesPrevMonth(month) {
+  if (!/^\d{4}-\d{2}$/.test(month || '')) return '';
+  const d = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 2, 1);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+}
+
+function salesSyncMonths(force) {
+  const out = [];
+  const seen = {};
+  const add = month => {
+    if (/^\d{4}-\d{2}$/.test(month || '') && !seen[month]) { seen[month] = 1; out.push(month); }
+  };
+  const current = ymdMonth();
+  add(current);
+  add(salesPrevMonth(current));
+  if (force) salesErpMonths().forEach(add);
+  return out;
+}
+
+function salesMonthSync(month, onProgress) {
+  const active = salesMonthLocks.get(month);
+  if (active) {
+    if (onProgress) active.listeners.push(onProgress);
+    return active.promise;
+  }
+  const entry = { listeners: [] };
+  if (onProgress) entry.listeners.push(onProgress);
+  const progress = detail => entry.listeners.slice().forEach(fn => {
+    try { fn(detail); } catch (e) { /* 进度回调失败不应中断 ERP 同步 */ }
+  });
+  entry.promise = salesFromErp(month, progress).finally(() => {
+    if (salesMonthLocks.get(month) === entry) salesMonthLocks.delete(month);
+  });
+  salesMonthLocks.set(month, entry);
+  return entry.promise;
+}
+
+/* 统一同步中心调用：定时只跑本月+上月；force（统一中心手动触发）再补跑全部缓存月份，严格串行。
+ * 月缓存仍由 salesFromErp 按 lastId 增量合并；force 仅扩大月份范围，不改变单月缓存策略。 */
+async function runUnifiedSalesSync(force) {
+  if (salesUnifiedPromise) return salesUnifiedPromise;
+  const months = salesSyncMonths(!!force);
+  const state = salesSyncState = {
+    done: false, idle: false, running: true, unified: true, kind: 'unified', force: !!force, month: '', currentMonth: '',
+    months: months.slice(), startedAt: Date.now(), pages: 0, scanned: 0, error: null, result: null
+  };
+  const run = (async function () {
+    const results = [];
+    for (const month of months) {
+      state.month = month;
+      state.currentMonth = month;
+      state.pages = 0;
+      state.scanned = 0;
+      const result = await salesMonthSync(month, st => Object.assign(state, st));
+      results.push({ month: month, added: result.added, scanned: result.scanned, fresh: result.fresh, pages: result.pages,
+        men: result.rep.list.length, orders: result.rep.total.orders });
+    }
+    state.done = true;
+    state.idle = true;
+    state.running = false;
+    state.finishedAt = Date.now();
+    state.result = { force: !!force, months: results };
+    return state.result;
+  })();
+  state.promise = run;
+  salesUnifiedPromise = run;
+  try {
+    return await run;
+  } catch (e) {
+    state.done = true;
+    state.idle = true;
+    state.running = false;
+    state.finishedAt = Date.now();
+    state.error = e.message || String(e);
+    throw e;
+  } finally {
+    if (salesUnifiedPromise === run) salesUnifiedPromise = null;
+    if (state.promise === run) delete state.promise;
+  }
+}
+
+function salesSyncStatus() {
+  const s = salesSyncState;
+  if (!s) return { done: true, idle: true };
+  let result = null;
+  if (s.done && s.result) {
+    if (s.result.rep) {
+      result = { added: s.result.added, fresh: s.result.fresh, men: s.result.rep.list.length, orders: s.result.rep.total.orders };
+    } else if (Array.isArray(s.result.months)) {
+      result = s.result.months.reduce((out, item) => {
+        out.added += Number(item.added) || 0;
+        out.men += Number(item.men) || 0;
+        out.orders += Number(item.orders) || 0;
+        out.fresh = out.fresh || !!item.fresh;
+        return out;
+      }, { added: 0, fresh: false, men: 0, orders: 0, months: s.result.months.length, force: !!s.result.force });
+    }
+  }
+  return { done: s.done, idle: s.idle, running: !!s.running, unified: !!s.unified, kind: s.kind || 'manual',
+    month: s.month, currentMonth: s.currentMonth || s.month, months: s.months, startedAt: s.startedAt,
+    finishedAt: s.finishedAt, pages: s.pages, scanned: s.scanned, error: s.error, result: result };
+}
+
 async function salesFromErp(month, onProgress) {
   const [Y, M] = month.split('-').map(Number);
   const fromTs = new Date(Y, M - 1, 1).getTime();
@@ -371,6 +530,83 @@ async function salesFromErp(month, onProgress) {
   return { added: rows.length, scanned: rows.length, fresh: fresh, pages: pages, rep: summarizeSales(month, live, { syncedAt: rep.syncedAt, months: salesErpMonths() }) };
 }
 
+/* ---------- 统一 ERP 同步中心：单例串行任务，默认每 5 分钟一轮 ---------- */
+let lastManualSyncAt = 0;
+const syncCenter = syncModule.create({
+  intervalMs: 5 * 60 * 1000,
+  stateFile: path.join(DATA, 'sync', 'state.json'),
+  tasks: [
+    {
+      id: 'crm', label: 'CRM 客户订单', intervalMs: 0,
+      run: async function (ctx) {
+        if (!crmSync || !crmSync.erpConfigured()) throw new Error('CRM ERP 账号还没配置');
+        return crmSync.runUnifiedSync(!!ctx.force);
+      }
+    },
+    {
+      id: 'sales', label: 'Sales 业绩缓存', intervalMs: 0,
+      run: async function (ctx) {
+        if (!erp.status(DATA).configured) throw new Error('ERP 账号还没配置');
+        return runUnifiedSalesSync(!!ctx.force);
+      }
+    },
+    {
+      id: 'stock', label: 'Stock 组版扣纸', intervalMs: 0,
+      run: async function () {
+        if (!stockSync || !stockSync.syncStatus().enabled) throw new Error('ERP 工单同步模块不可用或账号未配置');
+        return stockSync.triggerSync(7);
+      }
+    }
+  ]
+});
+
+function syncSource(id) {
+  const state = syncCenter.status();
+  const task = state.tasks[id] || {};
+  const status = task.status === 'running' ? 'running' : task.status === 'error' ? 'error'
+    : task.status === 'done' ? 'success' : task.status === 'skipped' ? 'success' : 'unknown';
+  const result = task.lastResult;
+  let message = task.error || '';
+  if (!message && id === 'crm' && result) {
+    const meta = result.result || {};
+    message = result.skipped ? result.reason : (result.mode === 'incremental' ? '增量同步' : result.mode === 'full-fallback' ? '全量校准（增量回退）' : result.mode === 'full' ? '全量校准' : '已完成') +
+      (meta.newOrders !== undefined ? ' · 新增订单 ' + meta.newOrders : meta.orders !== undefined ? ' · 客户 ' + meta.customers + ' / 订单 ' + meta.orders : '');
+  } else if (!message && id === 'sales' && result) {
+    message = (result.months || []).map(m => m.month + ' 新增 ' + m.added).join('；') || '销售缓存已更新';
+  } else if (!message && id === 'stock' && result) {
+    message = '组版工单 ' + result.total + ' 张 · 新扣 ' + result.deducted + ' · 跳过 ' + result.skipped;
+  }
+  return { status: status, updatedAt: task.lastAt || 0, lastSuccessAt: task.lastSuccessAt || 0,
+    message: message, error: task.error || '' };
+}
+
+function unifiedSyncStatus() {
+  const state = syncCenter.status();
+  return {
+    ok: true,
+    intervalMs: state.intervalMs,
+    running: state.running,
+    trigger: state.trigger,
+    startedAt: state.startedAt,
+    finishedAt: state.finishedAt,
+    nextRunAt: state.nextRunAt,
+    lastError: state.lastError,
+    currentTask: state.currentTask,
+    progress: state.progress,
+    sources: {
+      crm: syncSource('crm'), sales: syncSource('sales'), stock: syncSource('stock')
+    },
+    tasks: Object.keys(state.tasks).reduce((out, id) => {
+      const task = state.tasks[id];
+      out[id] = { id: task.id, label: task.label, status: task.status, lastAt: task.lastAt,
+        lastSuccessAt: task.lastSuccessAt, lastDurationMs: task.lastDurationMs, error: task.error || '' };
+      return out;
+    }, {})
+  };
+}
+
+syncCenter.start(5000);
+
 function send(res, code, body, head) {
   const h = Object.assign({
     'Content-Type': 'application/json; charset=utf-8',
@@ -407,10 +643,15 @@ const MIME = {
 /* base：从哪个目录取文件。默认是报价页面；客户跟进页面传它自己的目录 */
 function serveStatic(req, res, url, base) {
   const dir = base || ROOT;
-  let p = decodeURIComponent(url.pathname);
+  let p;
+  try { p = decodeURIComponent(url.pathname); }
+  catch (e) { send(res, 400, '请求路径无效'); return; }
+  p = p.replace(/\\/g, '/');
   if (p === '/' || p === '') p = '/index.html';
   const file = path.normalize(path.join(dir, p));
-  if (file.indexOf(dir) !== 0 || p.indexOf('/.') >= 0) { send(res, 403, '禁止访问'); return; }
+  const resolvedDir = path.resolve(dir);
+  const resolvedFile = path.resolve(file);
+  if ((resolvedFile !== resolvedDir && resolvedFile.indexOf(resolvedDir + path.sep) !== 0) || p.split('/').some(segment => segment.charAt(0) === '.')) { send(res, 403, '禁止访问'); return; }
 
   fs.stat(file, function (err, st) {
     if (err || !st.isFile()) { send(res, 404, '找不到页面'); return; }
@@ -453,31 +694,42 @@ function syncStateView() {
 
 /* ---------- 接口 ---------- */
 async function serveApi(req, res, url) {
-  const m = url.pathname.match(/^\/api\/(search|quote|seq|erp|cost|sales)(?:\/([a-z0-9-]+))?$/i);
+  const m = url.pathname.match(/^\/api\/(search|quote|seq|erp|cost|sales|schedule|sync)(?:\/([a-z0-9-]+))?$/i);
   const route = m && m[1].toLowerCase();
   const arg = m && m[2];
   const jsonHead = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+
+  if (route === 'sync' && req.method === 'GET' && arg === 'status') {
+    if (!crmSync || !crmSync.isAdminRequest(req)) return json(res, 403, { ok: false, error: '请先用客户跟进主管账号登录后查看同步状态' });
+    return json(res, 200, unifiedSyncStatus());
+  }
+  if (route === 'sync' && req.method === 'POST' && arg === 'run') {
+    const origin = req.headers.origin;
+    const referer = req.headers.referer;
+    const sameOrigin = 'http://' + req.headers.host;
+    const secureOrigin = 'https://' + req.headers.host;
+    if (!origin || (origin !== sameOrigin && origin !== secureOrigin)) return json(res, 403, { ok: false, error: '同步请求必须来自本站' });
+    if (!crmSync || !crmSync.isAdminRequest(req)) return json(res, 403, { ok: false, error: '请先用客户跟进主管账号登录后再同步' });
+    if (!referer || !referer.startsWith(origin + '/')) return json(res, 403, { ok: false, error: '同步请求来源不匹配' });
+    if (Date.now() - lastManualSyncAt < 15000) return json(res, 429, { ok: false, error: '操作太快，请稍后再试' });
+    lastManualSyncAt = Date.now();
+    const result = syncCenter.trigger('manual');
+    return json(res, 202, Object.assign({ ok: true }, result));
+  }
 
   if (route === 'search' && req.method === 'GET') {
     return json(res, 200, { ok: true, list: search(url.searchParams.get('q') || '') });
   }
 
   /* 业务员业绩
-   *   src=local            报价系统里「下单ERP」成功的单（rec.data.erp）
-   *   src=erp&month=YYYY-MM  ERP 该月生产单缓存（没缓存就提示去同步）
-   *   sync-erp?month=YYYY-MM 按月从 ERP 拉（有缓存只拉新的），后台跑，sync-progress 轮询 */
+   *   src=local             报价系统里「下单ERP」成功的单（rec.data.erp）
+   *   src=erp&month=YYYY-MM  ERP 该月生产单缓存（没缓存就提示去 /sync/）
+   *   ERP 缓存统一由 /sync/ 的调度器更新；旧的 sync-erp / sync-progress 已停用 */
   if (route === 'sales' && req.method === 'GET' && arg === 'sync-erp') {
-    const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : ymdMonth();
-    if (salesSyncState && !salesSyncState.done) return json(res, 200, { ok: true, async: true, busy: true, month: salesSyncState.month, state: syncStateView() });
-    salesSyncState = { done: false, month: month, startedAt: Date.now(), pages: 0, scanned: 0, error: null };
-    salesFromErp(month, st => Object.assign(salesSyncState, st))
-      .then(r => { salesSyncState.done = true; salesSyncState.result = r; salesSyncState.finishedAt = Date.now(); })
-      .catch(e => { salesSyncState.done = true; salesSyncState.error = e.message || String(e); });
-    return json(res, 200, { ok: true, async: true, month: month, state: syncStateView() });
+    return json(res, 410, { ok: false, error: '业绩同步入口已统一，请前往 /sync/ 操作' });
   }
   if (route === 'sales' && req.method === 'GET' && arg === 'sync-progress') {
-    if (!salesSyncState) return json(res, 200, { ok: true, state: { done: true, idle: true } });
-    return json(res, 200, { ok: true, state: syncStateView() });
+    return json(res, 410, { ok: false, error: '业绩同步状态已统一，请前往 /sync/ 查看' });
   }
   if (route === 'sales' && req.method === 'GET') {
     const month = url.searchParams.get('month') || '';
@@ -489,13 +741,13 @@ async function serveApi(req, res, url) {
       return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
     };
     const detailOf = m => {
-      if (src === 'erp') { const c = readSalesCache(m); return c ? (c.all || []).filter(r => !r.void) : null; }
+      if (src === 'erp') { const c = readSalesCache(m); return c ? attributeSales((c.all || []).filter(r => !r.void)) : null; }
       const rep = salesReport(m); return rep.details || [];
     };
     if (src === 'erp') {
       const m = /^\d{4}-\d{2}$/.test(month) ? month : ymdMonth();      // ERP 源必须按月看，默认本月
       const cached = readSalesCache(m);
-      if (!cached) return json(res, 200, { ok: false, month: m, error: m.replace('-', ' 年 ') + ' 月还没从 ERP 拉过，点「同步 ERP」' });
+       if (!cached) return json(res, 200, { ok: false, month: m, error: m.replace('-', ' 年 ') + ' 月还没从 ERP 拉过，请到「统一同步」页面检查' });
       const pm = prevOf(m), pc = pm ? readSalesCache(pm) : null;
       return json(res, 200, {
         ok: true,
@@ -506,6 +758,14 @@ async function serveApi(req, res, url) {
     const report = salesReport(month);
     const pm = prevOf(month);
     return json(res, 200, { ok: true, report: report, prev: pm ? salesReport(pm) : null, prevMonth: pm });
+  }
+
+  /* 排单：只读印刷 ERP 生产单看板；服务端五分钟缓存，多页面共用一轮刷新。 */
+  if (route === 'schedule' && req.method === 'GET' && !arg) {
+    if (!req.headers.origin || (req.headers.origin !== 'http://' + req.headers.host && req.headers.origin !== 'https://' + req.headers.host)) {
+      return json(res, 403, { ok: false, error: '排单数据只能从报价系统页面读取' });
+    }
+    return json(res, 200, scheduleBoard.read(url.searchParams.get('refresh') === '1'));
   }
 
   if (route === 'seq' && req.method === 'GET') {
@@ -770,6 +1030,12 @@ const server = http.createServer(function (req, res) {
     crmApi(req, res, url);
     return;
   }
+  if (url.pathname.indexOf(SYNC_API) === 0) {
+    serveApi(req, res, url).catch(function (e) {
+      if (!res.headersSent) json(res, 500, { ok: false, error: e.message || '同步接口出错' });
+    });
+    return;
+  }
   /* 纸库存：接口 /api/stock/*（页面在跟进系统里，见 server/crm/public） */
   if (url.pathname.indexOf(STOCK_API) === 0) {
     if (!stockApi) return json(res, 503, { ok: false, error: '纸库存模块没有启动' });
@@ -793,12 +1059,27 @@ const server = http.createServer(function (req, res) {
     serveStatic(req, res, rel, path.join(__dirname, 'crm', 'public'));
     return;
   }
+  if (url.pathname === SYNC_WEB || url.pathname.indexOf(SYNC_WEB + '/') === 0) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { send(res, 405, '不支持的方法'); return; }
+    const rel = new URL(url.pathname.slice(SYNC_WEB.length) || '/', 'http://localhost');
+    rel.search = url.search;
+    serveStatic(req, res, rel, path.join(__dirname, 'sync', 'public'));
+    return;
+  }
   /* 纸库存：独立页面 /stock/（从报价页顶栏进，不依赖跟进系统账号） */
   if (url.pathname === STOCK_WEB || url.pathname.indexOf(STOCK_WEB + '/') === 0) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { send(res, 405, '不支持的方法'); return; }
     const rel = new URL(url.pathname.slice(STOCK_WEB.length) || '/', 'http://localhost');
     rel.search = url.search;
     serveStatic(req, res, rel, path.join(__dirname, 'stock', 'public'));
+    return;
+  }
+  /* 排单：独立只读看板 /schedule/ */
+  if (url.pathname === SCHEDULE_WEB || url.pathname.indexOf(SCHEDULE_WEB + '/') === 0) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { send(res, 405, '不支持的方法'); return; }
+    const rel = new URL(url.pathname.slice(SCHEDULE_WEB.length) || '/', 'http://localhost');
+    rel.search = url.search;
+    serveStatic(req, res, rel, path.join(__dirname, 'schedule', 'public'));
     return;
   }
   /* 业务员业绩：独立页面 /sales/ */

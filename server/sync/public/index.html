@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f4ef">
+  <title>统一同步中心</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="返回报价首页">
+      <span class="brand-mark" aria-hidden="true">↻</span>
+      <span>统一同步中心</span>
+    </a>
+    <a class="back-link" href="/">‹ 返回报价</a>
+  </header>
+
+  <main class="page">
+    <section class="intro" aria-labelledby="page-title">
+      <div>
+        <div class="eyebrow">ERP DATA · ONE PLACE</div>
+        <h1 id="page-title">数据同步</h1>
+        <p>查看三类业务数据的同步状态，需要时手动启动一次同步。</p>
+      </div>
+      <button class="run-button" id="runButton" type="button" disabled>
+        <span class="run-icon" aria-hidden="true">↻</span>
+        <span id="runButtonText">读取状态…</span>
+      </button>
+    </section>
+
+    <section class="overview card" aria-labelledby="task-heading">
+      <div class="section-heading">
+        <div>
+          <div class="eyebrow">SYNC TASK</div>
+          <h2 id="task-heading">任务状态</h2>
+        </div>
+        <span class="status-pill is-loading" id="overallStatus" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="overallStatusText">正在读取</span>
+        </span>
+      </div>
+
+      <div class="run-meta">
+        <div class="meta-item">
+          <span class="meta-label">最近运行</span>
+          <strong id="lastRun">读取中…</strong>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">下次运行</span>
+          <strong id="nextRun">读取中…</strong>
+        </div>
+      </div>
+
+      <div class="progress-area" id="progressArea" hidden>
+        <div class="progress-copy">
+          <span id="progressMessage">同步准备中…</span>
+          <strong id="progressValue"></strong>
+        </div>
+        <div class="progress-track" id="progressTrack" role="progressbar" aria-label="同步进度" aria-valuemin="0" aria-valuemax="100">
+          <span class="progress-fill" id="progressFill"></span>
+        </div>
+      </div>
+      <p class="inline-error" id="statusError" role="alert" hidden></p>
+    </section>
+
+    <section class="data-section" aria-labelledby="data-heading">
+      <div class="section-heading data-heading">
+        <div>
+          <div class="eyebrow">CONNECTED DATA</div>
+          <h2 id="data-heading">ERP 数据状态</h2>
+        </div>
+        <span class="section-note">状态由最近一次同步结果更新</span>
+      </div>
+
+      <div class="data-grid">
+        <article class="data-card card" data-source="crm">
+          <div class="data-card-top">
+            <span class="data-icon icon-crm" aria-hidden="true">客</span>
+            <span class="status-pill is-loading" id="crmStatus">
+              <span class="status-dot" aria-hidden="true"></span><span>读取中</span>
+            </span>
+          </div>
+          <h3>CRM 客户订单</h3>
+          <p>客户资料与订单记录</p>
+          <div class="data-updated"><span>最近更新</span><strong id="crmUpdated">读取中…</strong></div>
+          <div class="data-message" id="crmMessage">正在获取同步状态</div>
+        </article>
+
+        <article class="data-card card" data-source="sales">
+          <div class="data-card-top">
+            <span class="data-icon icon-sales" aria-hidden="true">业</span>
+            <span class="status-pill is-loading" id="salesStatus">
+              <span class="status-dot" aria-hidden="true"></span><span>读取中</span>
+            </span>
+          </div>
+          <h3>Sales 业绩缓存</h3>
+          <p>ERP 业绩数据与本地缓存</p>
+          <div class="data-updated"><span>最近更新</span><strong id="salesUpdated">读取中…</strong></div>
+          <div class="data-message" id="salesMessage">正在获取同步状态</div>
+        </article>
+
+        <article class="data-card card" data-source="stock">
+          <div class="data-card-top">
+            <span class="data-icon icon-stock" aria-hidden="true">纸</span>
+            <span class="status-pill is-loading" id="stockStatus">
+              <span class="status-dot" aria-hidden="true"></span><span>读取中</span>
+            </span>
+          </div>
+          <h3>Stock 组版扣纸</h3>
+          <p>组版工单与开料纸扣减</p>
+          <div class="data-updated"><span>最近更新</span><strong id="stockUpdated">读取中…</strong></div>
+          <div class="data-message" id="stockMessage">正在获取同步状态</div>
+        </article>
+      </div>
+    </section>
+
+    <footer class="page-foot">
+      状态每 30 秒刷新；同步过程中每 1.5 秒轮询进度。遇到异常时可查看上方提示。
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

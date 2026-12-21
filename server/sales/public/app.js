@@ -63,7 +63,7 @@ async function load() {
   const r = await (await fetch('/api/sales' + (q ? '?' + q : ''), { cache: 'no-store' })).json();
   if (!r.ok) {
     cur = null; details = [];
-    $('#rankList').innerHTML = '<div class="empty">' + esc(r.error || '读取失败') + (curSrc === 'erp' && /还没从 ERP 拉过/.test(r.error || '') ? '<br><button class="btn pri" style="margin-top:10px" onclick="document.getElementById(\'btnSync\').click()">同步 ' + esc(curMonth || ymNow()).replace('-', ' 年 ') + ' 月</button>' : '') + '</div>';
+    $('#rankList').innerHTML = '<div class="empty">' + esc(r.error || '读取失败') + (curSrc === 'erp' && /还没从 ERP 拉过/.test(r.error || '') ? '<br><a class="btn pri" style="display:inline-block;margin-top:10px" href="/sync/">前往统一同步</a>' : '') + '</div>';
     $('#rangeTip').textContent = '';
     $('#rangeTip').textContent = '';
     ['kOrders', 'kQty', 'kMoney', 'kMen'].forEach(id => { $('#' + id).textContent = '—'; });
@@ -97,6 +97,7 @@ async function load() {
   const rangeName = curMonth ? curMonth.replace('-', ' 年 ') + ' 月' : '全部';
   let tip = '统计区间：' + rangeName + (top ? '　·　第一名 ' + top.saleMan + ' ¥' + fm(top.money) : '');
   if (curSrc === 'erp' && cur.syncedAt) tip += '　·　ERP 同步于 ' + fmtTs(cur.syncedAt);
+  if (t.attrOrders) tip += '　·　业务员栏空白 ' + t.attrOrders + ' 单（¥' + fw(t.attrMoney) + '）按规则归入吴巧红（老板娘）';
   $('#rangeTip').textContent = tip;
   $('#rankTip').textContent = curSrc === 'erp' ? 'ERP 里全部生产单（不含作废）· 金额为订单金额' : '报价系统里「下单ERP」成功的单 · 金额为报价单合计';
 
@@ -126,10 +127,11 @@ async function load() {
       '<div class="rank-money"><b>¥' + fm(row.money) + '</b></div>' +
       '<button class="rank-copy" title="复制这位业务员的业绩" data-copy-btn>复制</button></div>' +
       '<div class="bar-track"><div class="bar-fill" style="width:' + fill.toFixed(1) + '%"></div></div>' +
-      '<div class="rank-stats"><span>单数 <b>' + row.orders + '</b></span><span>只数 <b>' + fq(row.qty) + '</b></span><span>均价 <b>¥' + fm(row.orders ? row.money / row.orders : 0) + '</b>/单</span><span>占比 <b>' + pct.toFixed(1) + '%</b></span></div>' +
+      '<div class="rank-stats"><span>单数 <b>' + row.orders + '</b></span><span>只数 <b>' + fq(row.qty) + '</b></span><span>均价 <b>¥' + fm(row.orders ? row.money / row.orders : 0) + '</b>/单</span><span>占比 <b>' + pct.toFixed(1) + '%</b></span>' +
+        (row.attrOrders ? '<span title="业务员栏为空，按规则归入吴巧红（老板娘）">归入老板娘 <b>' + row.attrOrders + '</b> 单</span>' : '') + '</div>' +
       (chips ? '<div class="rank-prods">' + chips + '</div>' : '') +
       '</div>';
-  }).join('') || '<div class="empty">' + (curSrc === 'erp' ? '还没从 ERP 同步过，点右上角「同步 ERP」' : '还没有下过生产单。报价单点「下单ERP」成功后会自动记进来。') + '</div>';
+  }).join('') || '<div class="empty">' + (curSrc === 'erp' ? '还没从 ERP 同步过，请到「统一同步」页面检查或启动同步。' : '还没有下过生产单。报价单点「下单ERP」成功后会自动记进来。') + '</div>';
 
   /* 产品分布 */
   const prods = {};
@@ -153,7 +155,7 @@ function renderDetail(q) {
   const rows = q ? details.filter(d => [d.saleMan, d.customer, d.no, d.erpCode, d.name, d.product, d.date].some(v => String(v || '').toLowerCase().indexOf(q) >= 0)) : details;
   $('#detailTip').textContent = q ? ('匹配 ' + rows.length + ' 条') : ('共 ' + details.length + ' 条' + (details.length >= 2000 ? '（只显示最近 2000）' : ''));
   $('#tblDetail tbody').innerHTML = rows.map(d =>
-    '<tr><td class="dim">' + d.date + '</td><td><span class="pill man">' + esc(d.saleMan) + '</span></td>' +
+    '<tr><td class="dim">' + d.date + '</td><td><span class="pill man"' + (d.attr ? ' title="业务员栏为空，按规则归入吴巧红（老板娘）"' : '') + '>' + esc(d.saleMan) + (d.attr ? '<sup>＊</sup>' : '') + '</span></td>' +
     '<td>' + esc(d.name || '—') + '</td><td>' + esc(d.product) + '</td><td class="num">' + fq(d.qty) + '</td>' +
     '<td class="num money">¥' + fm(d.money) + '</td><td class="dim">' + esc(d.customer) + '</td><td class="dim">' + esc(d.erpCode) + (d.no ? '<br><span class="code">' + esc(d.no) + '</span>' : '') + '</td></tr>'
   ).join('') || '<tr><td colspan="8" class="empty">没有明细</td></tr>';
@@ -178,38 +180,6 @@ $$('#segMonth button').forEach(b => b.addEventListener('click', () => {
 }));
 $('#selMonth').addEventListener('change', () => { const v = $('#selMonth').value; if (v) { curMonth = v; load(); } });
 $('#qDetail').addEventListener('input', () => renderDetail($('#qDetail').value));
-
-/* 同步 ERP：只拉当前选中的月份；拉过的月份只拉新单，几秒钟 */
-let pollT = 0;
-async function pollSync() {
-  clearTimeout(pollT);
-  const r = await (await fetch('/api/sales/sync-progress', { cache: 'no-store' })).json();
-  const s = r.state || {};
-  const btn = $('#btnSync');
-  if (!s.done && !s.idle) {
-    btn.disabled = true; btn.textContent = '同步中…';
-    $('#rangeTip').textContent = '正在从 ERP 拉 ' + String(s.month || '').replace('-', ' 年 ') + ' 月的生产单…已翻 ' + (s.pages || 0) + ' 页，新单 ' + (s.scanned || 0) + ' 条';
-    pollT = setTimeout(pollSync, 1500);
-    return;
-  }
-  btn.disabled = false; btn.textContent = '同步 ERP';
-  if (s.error) { toast('同步失败：' + s.error); $('#rangeTip').textContent = ''; return; }
-  if (s.result) {
-    toast('同步完成：' + (s.result.fresh ? '拉了整月 ' : '新增 ') + s.result.added + ' 单，' + s.result.men + ' 位业务员');
-    curMonth = s.month; curSrc = 'erp';
-    load();
-  }
-}
-$('#btnSync').addEventListener('click', async () => {
-  const month = curMonth || ymNow();
-  $('#rangeTip').textContent = '正在从 ERP 拉 ' + month.replace('-', ' 年 ') + ' 月的生产单…';
-  $('#btnSync').disabled = true; $('#btnSync').textContent = '同步中…';
-  try {
-    const r = await (await fetch('/api/sales/sync-erp?month=' + encodeURIComponent(month), { cache: 'no-store' })).json();
-    if (!r.ok) { toast(r.error || '同步失败'); $('#btnSync').disabled = false; $('#btnSync').textContent = '同步 ERP'; return; }
-    pollSync();
-  } catch (e) { toast('同步失败：' + e.message); $('#btnSync').disabled = false; $('#btnSync').textContent = '同步 ERP'; }
-});
 
 $('#btnCopy').addEventListener('click', () => {
   if (!cur) return;

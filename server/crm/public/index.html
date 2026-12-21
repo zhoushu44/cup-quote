@@ -22,7 +22,7 @@
   <div class="bar-right" id="barRight" style="display:none">
     <span id="meInfo"></span>
     <span id="metaInfo">加载中…</span>
-    <button class="btn" id="btnSync">同步 ERP</button>
+    <a class="back-link" href="/sync/" title="打开统一同步">统一同步</a>
     <button class="btn" id="btnLogout">退出</button>
   </div>
 </div>
@@ -70,7 +70,7 @@
       </div>
       <div class="dim" id="hint-daily" style="margin-bottom:8px"></div>
       <table data-t="list"><thead><tr>
-        <th>客户</th><th>业务员</th><th>状态</th><th>周期</th><th class="num">近12月</th><th>上次下单</th><th>常买</th><th>跟进 / 备注</th>
+        <th>客户</th><th>业务员</th><th>状态</th><th>周期</th><th class="num">近12月</th><th>上次下单</th><th>常买</th><th class="copy-col">复制</th><th>跟进 / 备注</th>
       </tr></thead><tbody></tbody></table>
       <div class="pager"><span data-t="count"></span><button class="btn sm" data-act="prev">上一页</button><span data-t="pg"></span><button class="btn sm" data-act="next">下一页</button></div>
     </div>
@@ -92,7 +92,7 @@
       </div>
       <div class="dim" id="hint-sleep" style="margin-bottom:8px"></div>
       <table data-t="list"><thead><tr>
-        <th>客户</th><th>业务员</th><th>状态</th><th>周期</th><th class="num">近12月</th><th>上次下单</th><th>常买</th><th>跟进 / 备注</th>
+        <th>客户</th><th>业务员</th><th>状态</th><th>周期</th><th class="num">近12月</th><th>上次下单</th><th>常买</th><th class="copy-col">复制</th><th>跟进 / 备注</th>
       </tr></thead><tbody></tbody></table>
       <div class="pager"><span data-t="count"></span><button class="btn sm" data-act="prev">上一页</button><span data-t="pg"></span><button class="btn sm" data-act="next">下一页</button></div>
     </div>
@@ -114,7 +114,7 @@
       </div>
       <div class="dim" id="hint-all" style="margin-bottom:8px"></div>
       <table data-t="list"><thead><tr>
-        <th>客户</th><th>业务员</th><th>状态</th><th>周期</th><th class="num">近12月</th><th>上次下单</th><th>常买</th><th>跟进 / 备注</th>
+        <th>客户</th><th>业务员</th><th>状态</th><th>周期</th><th class="num">近12月</th><th>上次下单</th><th>常买</th><th class="copy-col">复制</th><th>跟进 / 备注</th>
       </tr></thead><tbody></tbody></table>
       <div class="pager"><span data-t="count"></span><button class="btn sm" data-act="prev">上一页</button><span data-t="pg"></span><button class="btn sm" data-act="next">下一页</button></div>
     </div>
@@ -224,9 +224,8 @@
       </div>
       <div style="margin-top:12px;display:flex;gap:8px">
         <button class="btn pri" id="btnSaveErp">保存账号</button>
-        <button class="btn" id="btnSync2">立即同步</button>
       </div>
-      <div class="log" id="syncLog" style="margin-top:12px"></div>
+      <div class="dim" id="syncLog" style="margin-top:12px">正在读取统一同步状态…</div>
     </div>
   </section>
 </main>

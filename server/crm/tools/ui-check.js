@@ -95,6 +95,8 @@ let e = null;
   await chg('daily', 'status', 'overdue'); await sleep(800);
   ok('按状态筛选', (await ev("[...document.querySelectorAll('#page-daily tbody .tag')].every(t => t.textContent.includes('已逾期'))")) === 'true', await count('daily'));
   await chg('daily', 'status', ''); await sleep(800);
+  const copyCheck = JSON.parse(await ev("(async()=>{const row=document.querySelector('#page-daily tbody tr[data-id]');const btn=row&&row.querySelector('.copy-name');const name=btn&&btn.dataset.name;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedCustomerName=text}}});if(btn)btn.click();await new Promise(r=>setTimeout(r,0));return JSON.stringify({headers:[...document.querySelectorAll('#page-daily thead th')].map(th=>th.textContent.trim()),buttons:document.querySelectorAll('#page-daily tbody tr[data-id] .copy-name').length,rows:document.querySelectorAll('#page-daily tbody tr[data-id]').length,name,copied:window.__copiedCustomerName,drawerOpen:document.querySelector('#drawer').classList.contains('on')})})()"));
+  ok('每行“复制”列位于跟进前，点击复制该行姓名且不打开详情', copyCheck.headers.indexOf('复制') + 1 === copyCheck.headers.indexOf('跟进 / 备注') && copyCheck.buttons === copyCheck.rows && copyCheck.name === copyCheck.copied && !copyCheck.drawerOpen, JSON.stringify(copyCheck));
   await click('#page-daily [data-act=next]'); await sleep(800);
   ok('下一页', (await text('#page-daily [data-t=pg]')).startsWith('2 / '), await text('#page-daily [data-t=pg]'));
   await click('#page-daily [data-act=prev]'); await sleep(800);
@@ -205,7 +207,9 @@ let e = null;
     await text('#loginErr'));
   ok('业务员登录', await login('界面业务员', 'ui123456'), '登录层提示：' + await text('#loginErr'));
   ok('顶栏标明只看自己名下', (await text('#meInfo')).includes('只看自己名下'), await text('#meInfo'));
-  ok('没有设置页、没有同步按钮', (await ev("document.querySelector('#tabs [data-page=settings]').style.display")) === 'none' && (await ev("document.querySelector('#btnSync').style.display")) === 'none');
+  ok('业务员无设置页但可进入统一同步中心', (await ev("document.querySelector('#tabs [data-page=settings]').style.display")) === 'none' &&
+    (await ev("!!document.querySelector('#barRight a[href=\\\"/sync/\\\"]')")) === true &&
+    (await ev("!document.querySelector('#btnSync')")) === true);
   ok('概览只有自己的数，没有业务员表', (await text('#kpis')).includes('我的客户') && (await ev("document.querySelector('#page-overview .card').style.display")) === 'none', await ev("[...document.querySelectorAll('.kpi')].map(k => k.innerText.split('\\n').join(' ')).join(' ｜ ')"));
   await click('#tabs [data-page=daily]'); await sleep(1200);
   ok('名单只有自己名下', await waitRows('daily') && (await ev("[...document.querySelectorAll('#page-daily tbody tr td:nth-child(2)')].every(t => t.textContent === '林小敏')")) === 'true', await count('daily'));
