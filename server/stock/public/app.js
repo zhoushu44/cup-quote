@@ -200,7 +200,7 @@ function refreshManualChoices() {
   Object.keys(MAT_NAMES).forEach(x => { if (!known[x]) known[x] = MAT_NAMES[x]; });
   papers.forEach(x => { if (!known[x.base]) known[x.base] = x.base; });
   const bases = Object.keys(known).filter(b => papers.some(x => x.base === b)).sort((a, b) => known[a].localeCompare(known[b], 'zh-CN'));
-  setDatalistOptions($('#baseList'), bases.map(value => ({ value: value })), x => known[x.value] === x.value ? x.value : known[x.value] + '（' + x.value + '）');
+  setDatalistOptions($('#baseList'), bases.map(value => ({ value: value })), x => known[x.value] || x.value);
   $('#manualTip').textContent = bases.length
     ? '手动入库：材质、尺寸、克重可从下拉建议选择，也可以直接输入新值；尺寸格式如 850×530。'
     : '手动入库：可直接输入材质、尺寸和克重，尺寸格式如 850×530。';

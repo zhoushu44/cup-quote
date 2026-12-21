@@ -8,7 +8,7 @@ FROM node:22-alpine
 
 LABEL org.opencontainers.image.title="Paper Cup Quotation System" \
       org.opencontainers.image.description="纸杯报价系统 - 成本核算 / 报价单 / 合同导出" \
-      org.opencontainers.image.version="1.9.1" \
+      org.opencontainers.image.version="1.9.2" \
       org.opencontainers.image.licenses="MIT"
 
 ENV NODE_ENV=production \
@@ -26,7 +26,7 @@ COPY server/ server/
 
 # 版本号：①资源地址 assets/xxx?v=__V__ 构建时换成提交号（--build-arg ASSET_V=xxx），
 #         地址一变浏览器必定下载新文件；②/version.txt 可查看
-ARG APP_VERSION=1.9.1
+ARG APP_VERSION=1.9.2
 ARG ASSET_V=dev
 RUN sed -i "s/__V__/${ASSET_V}/g" public/index.html \
  && echo "app=${APP_VERSION} commit=${ASSET_V}" > public/version.txt \
