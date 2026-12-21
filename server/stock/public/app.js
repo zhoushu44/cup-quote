@@ -52,13 +52,13 @@ async function load() {
   if (!sync.enabled) {
     $('#syncTip').textContent = 'ERP 自动同步未配置';
   } else if (sync.error) {
-    $('#syncTip').textContent = '统一同步每 5 分钟运行；上次失败：' + sync.error;
+    $('#syncTip').textContent = '后台自动同步最近失败：' + sync.error;
   } else if (sync.lastAt && sync.lastResult) {
     const x = sync.lastResult;
-    $('#syncTip').textContent = '统一同步每 5 分钟运行 · 最近 ' + new Date(sync.lastAt).toLocaleString('zh-CN', { hour12: false }) +
+    $('#syncTip').textContent = '后台自动同步 · 最近 ' + new Date(sync.lastAt).toLocaleString('zh-CN', { hour12: false }) +
       '：工单 ' + x.total + ' 张，新扣纸 ' + x.deducted + ' 张，已扣过跳过 ' + x.skipped + ' 张' + (x.voided ? '，作废 ' + x.voided + ' 张' : '');
   } else {
-    $('#syncTip').textContent = '统一同步已开启：服务器每 5 分钟检查最近 7 天的组版工单';
+    $('#syncTip').textContent = '后台自动同步已开启：服务器每 5 分钟检查最近 7 天的组版工单';
   }
   PAPER_CATALOG = r.paperCatalog || [];
   const total = rows.reduce((s, x) => s + Math.round(x.qty), 0);
@@ -200,7 +200,17 @@ function refreshManualChoices() {
   Object.keys(MAT_NAMES).forEach(x => { if (!known[x]) known[x] = MAT_NAMES[x]; });
   papers.forEach(x => { if (!known[x.base]) known[x.base] = x.base; });
   const bases = Object.keys(known).filter(b => papers.some(x => x.base === b)).sort((a, b) => known[a].localeCompare(known[b], 'zh-CN'));
-  setDatalistOptions($('#baseList'), bases.map(value => ({ value: value })), x => known[x.value] || x.value);
+  // datalist 选中后会把 option.value 写回输入框；用中文名作 value，resolveBase 再转回内部代码。
+  // 这样下拉候选和选中后的输入框都只显示「单淋膜」，不会露出 danlinmo。
+  const baseChoices = [];
+  const seenBaseNames = {};
+  bases.forEach(baseCode => {
+    const name = known[baseCode] || baseCode;
+    if (seenBaseNames[name]) return;
+    seenBaseNames[name] = true;
+    baseChoices.push({ value: name });
+  });
+  setDatalistOptions($('#baseList'), baseChoices, () => '');
   $('#manualTip').textContent = bases.length
     ? '手动入库：材质、尺寸、克重可从下拉建议选择，也可以直接输入新值；尺寸格式如 850×530。'
     : '手动入库：可直接输入材质、尺寸和克重，尺寸格式如 850×530。';
