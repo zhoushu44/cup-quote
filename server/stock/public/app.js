@@ -240,17 +240,21 @@ $('#inBase').addEventListener('input', refreshManualSizes);
 $('#inSize').addEventListener('input', refreshManualGsms);
 function openAdd() {
   $('#addModal').classList.add('on');
-  refreshManualChoices();
   /* 缺纸的行 → 整张补货清单（张数按 1000 整数预填）；没有缺纸行则显示手动填一行 */
   const low = rows.filter(x => Math.round(x.qty) < 0);
   const listBox = $('#reorderList'), tb = $('#tblPick tbody');
-  const manualTip = $('#manualTip'), manualForm = $('#manualForm');
+  const empty = $('#reorderEmpty'), form = $('#reorderForm'), ok = $('#inOk');
   if (!low.length) {
     listBox.style.display = 'none';
-    manualTip.style.display = ''; manualForm.style.display = '';
+    empty.style.display = '';
+    form.style.display = 'none';
+    ok.disabled = true;
+    tb.innerHTML = '';
     return;
   }
-  manualTip.style.display = ''; manualForm.style.display = '';
+  empty.style.display = 'none';
+  form.style.display = '';
+  ok.disabled = false;
   listBox.style.display = '';
   tb.innerHTML = low.map(row => {
     const lack = -Math.round(row.qty);
@@ -266,32 +270,17 @@ $('#btnAdd').addEventListener('click', openAdd);
 $('#inCancel').addEventListener('click', () => $('#addModal').classList.remove('on'));
 $('#addModal').addEventListener('mousedown', e => { if (e.target.id === 'addModal') $('#addModal').classList.remove('on'); });
 
-/* 确认入库：可以同时处理补货清单和一条手动入库 */
+/* 补货入库：只处理缺货清单里的纸张 */
 $('#inOk').addEventListener('click', async () => {
-  const listMode = $('#reorderList').style.display !== 'none';
-  const ref = $('#inRef').value.trim();
+  const ref = $('#inRefReorder').value.trim();
   const items = [];
-  if (listMode) {
-    const inputs = $$('#tblPick input[data-in]');
-    inputs.forEach(inp => {
-      const n = Math.round(Number(inp.value)) || 0;
-      if (!(n > 0)) return;
-      const row = rows.filter(x => x.key === inp.dataset.in)[0];
-      if (row) items.push({ base: row.base, gsm: row.gsm, len: row.len, wid: row.wid, sheets: n });
-    });
-  }
-  const manualTouched = $('#inBase').value || $('#inSize').value || $('#inGsm').value || $('#inSheets').value;
-  if (manualTouched || !listMode) {
-    const base = resolveBase($('#inBase').value);
-    const size = parseManualSize($('#inSize').value);
-    const gsm = Math.round(Number($('#inGsm').value)) || 0;
-    const sheets = Math.round(Number($('#inSheets').value)) || 0;
-    if (!base || !size || !(gsm > 0) || !(sheets > 0)) {
-      toast('请选择材质、开料尺寸、克重，并填写大于 0 的张数'); return;
-    }
-    items.push({ base: base, gsm: gsm, len: Math.max(size[0], size[1]), wid: Math.min(size[0], size[1]), sheets: sheets });
-  }
-  if (!items.length) { toast(listMode ? '张数都填的 0，没有要入库的' : '请填写手动入库信息'); return; }
+  $$('#tblPick input[data-in]').forEach(inp => {
+    const n = Math.round(Number(inp.value)) || 0;
+    if (!(n > 0)) return;
+    const row = rows.filter(x => x.key === inp.dataset.in)[0];
+    if (row) items.push({ base: row.base, gsm: row.gsm, len: row.len, wid: row.wid, sheets: n });
+  });
+  if (!items.length) { toast('张数都填的 0，没有要入库的'); return; }
   $('#inOk').disabled = true;
   let doneN = 0, failed = [];
   try {
@@ -299,7 +288,7 @@ $('#inOk').addEventListener('click', async () => {
       let r;
       try {
         r = await api('POST', '/add', { base: it.base, gsm: it.gsm, len: it.len, wid: it.wid, sheets: it.sheets,
-          ref: ref || (listMode ? '按补货清单入库' : '手动入库') });
+          ref: ref || '按补货清单入库' });
       } catch (e) { r = { ok: false, error: e.message || '网络连接失败' }; }
       if (!r.ok) { failed.push(matName(it.base) + '：' + (r.error || '入库失败')); continue; }
       doneN++;
@@ -308,10 +297,44 @@ $('#inOk').addEventListener('click', async () => {
   if (doneN) {
     toast('入库完成 ' + doneN + ' 项' + (failed.length ? '，失败 ' + failed.length + ' 项' : ''));
     $('#addModal').classList.remove('on');
-    $('#inBase').value = ''; $('#inSize').value = ''; $('#inGsm').value = ''; $('#inSheets').value = ''; $('#inRef').value = '';
-    refreshManualChoices();
+    $('#inRefReorder').value = '';
     load();
   } else if (failed.length) toast(failed.join('；'));
+});
+
+/* 手动入库：独立弹窗，单独登记一笔 */
+function openManual() {
+  $('#manualModal').classList.add('on');
+  refreshManualChoices();
+  $('#inBase').focus();
+}
+$('#btnManual').addEventListener('click', openManual);
+$('#inCancelManual').addEventListener('click', () => $('#manualModal').classList.remove('on'));
+$('#manualModal').addEventListener('mousedown', e => { if (e.target.id === 'manualModal') $('#manualModal').classList.remove('on'); });
+$('#inOkManual').addEventListener('click', async () => {
+  const ref = $('#inRef').value.trim();
+  const base = resolveBase($('#inBase').value);
+  const size = parseManualSize($('#inSize').value);
+  const gsm = Math.round(Number($('#inGsm').value)) || 0;
+  const sheets = Math.round(Number($('#inSheets').value)) || 0;
+  if (!base || !size || !(gsm > 0) || !(sheets > 0)) {
+    toast('请选择材质、开料尺寸、克重，并填写大于 0 的张数'); return;
+  }
+  $('#inOkManual').disabled = true;
+  let r;
+  try {
+    r = await api('POST', '/add', {
+      base: base, gsm: gsm, len: Math.max(size[0], size[1]), wid: Math.min(size[0], size[1]),
+      sheets: sheets, ref: ref || '手动入库'
+    });
+  } catch (e) { r = { ok: false, error: e.message || '网络连接失败' }; }
+  finally { $('#inOkManual').disabled = false; }
+  if (!r.ok) { toast(r.error || '入库失败'); return; }
+  toast('手动入库完成：' + matName(base) + ' ' + Math.max(size[0], size[1]) + '×' + Math.min(size[0], size[1]) + ' ' + gsm + 'g +' + sheets + ' 张');
+  $('#manualModal').classList.remove('on');
+  $('#inBase').value = ''; $('#inSize').value = ''; $('#inGsm').value = ''; $('#inSheets').value = ''; $('#inRef').value = '';
+  refreshManualChoices();
+  load();
 });
 
 load();
